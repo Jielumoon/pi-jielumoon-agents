@@ -38,6 +38,7 @@ import {
   type DriverFactory,
   type DriverOptions,
   type ThinkingLevel,
+  type ThreadOrigin,
 } from "../types.ts";
 
 const BUILTINS = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
@@ -561,11 +562,17 @@ export function createDriverFactory(
       sessionManager.appendMessage(buildBootstrapMessage());
       emit("activity", BOOTSTRAP_MESSAGE);
     };
-    const queueAccepted = async (kind: "steer" | "followUp", content: string) => {
+    const queueAccepted = async (
+      kind: "steer" | "followUp",
+      content: string,
+      origin: ThreadOrigin = "model",
+    ) => {
       assertCurrentModelAuthorized();
       ensurePersistedSession();
-      const accepted = mailbox.accept(kind, content);
+      const accepted = mailbox.accept(kind, content, Date.now(), origin);
       emitCheckpoint();
+      // 暂停尚未落定时只落账，避免 SDK 再次从队列启动请求。
+      if (options.shouldPause()) return;
       if (kind === "followUp") session.agent.followUp(buildQueuedUserMessage(accepted));
       else session.agent.steer(buildQueuedUserMessage(accepted));
       mailbox.markEnqueued(accepted.id);
@@ -741,9 +748,13 @@ export function createDriverFactory(
           running = false;
         }
       },
-      async steer(message) {
+      async steer(message, origin) {
         assertOpen();
-        await queueAccepted("steer", message);
+        await queueAccepted("steer", message, origin);
+      },
+      async followUp(message, origin) {
+        assertOpen();
+        await queueAccepted("followUp", message, origin);
       },
       snapshot() {
         return structuredClone(session.messages);

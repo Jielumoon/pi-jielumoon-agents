@@ -33,6 +33,7 @@ function gated(overrides: Partial<AgentDriver> = {}) {
       return new Promise<void>((resolve) => (release = resolve));
     },
     steer: async () => {},
+    followUp: async () => {},
     snapshot: () => [],
     output: () => `answer: ${runs.at(-1)}`,
     abort: async () => release(),
@@ -110,6 +111,7 @@ function fixture(extra: Partial<ManagerOptions> = {}) {
           assert.ok(data.runs.length, "initial task must be prompted before steering");
           data.steering.push(message);
         },
+        followUp: async () => {},
         snapshot: () => data.messages,
         output: () => `answer: ${data.runs.at(-1)}`,
         abort: async () => {

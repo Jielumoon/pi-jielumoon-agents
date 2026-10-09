@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { ThreadOrigin } from "../types.ts";
 
 export const LEGACY_QUEUE_TYPE = "pi-subagent:queue:v1";
 const ACCEPTED_TYPE = "pi-subagent:mailbox:accepted:v2";
@@ -15,6 +16,7 @@ export interface AcceptedLedgerEntry {
   kind: AcceptedKind;
   content: string;
   timestamp: number;
+  origin?: ThreadOrigin;
 }
 
 interface ConsumedLedgerEntry {
@@ -34,6 +36,7 @@ interface MigrationMarker {
 interface MailboxMarker {
   id: string;
   kind: AcceptedKind | "bootstrap";
+  origin?: ThreadOrigin;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -83,7 +86,11 @@ const getMailboxMarker = (value: unknown): MailboxMarker | undefined => {
     marker.kind !== "bootstrap"
   )
     return undefined;
-  return { id: marker.id, kind: marker.kind };
+  return {
+    id: marker.id,
+    kind: marker.kind,
+    origin: marker.origin === "user" ? "user" : "model",
+  };
 };
 
 const normalizeLegacyQueue = (
@@ -117,7 +124,11 @@ export const buildQueuedUserMessage = (entry: AcceptedLedgerEntry) => ({
   role: "user" as const,
   content: [{ type: "text" as const, text: entry.content }],
   timestamp: entry.timestamp,
-  [MAILBOX_FIELD]: { id: entry.id, kind: entry.kind },
+  [MAILBOX_FIELD]: {
+    id: entry.id,
+    kind: entry.kind,
+    origin: entry.origin === "user" ? "user" : "model",
+  },
 });
 
 export const buildUpdateDetails = (entry: AcceptedLedgerEntry) => ({
@@ -141,8 +152,15 @@ export class DurableMailbox {
     this.restore();
   }
 
-  accept(kind: AcceptedKind, content: string, timestamp = Date.now()): AcceptedLedgerEntry {
-    return this.appendAccepted({ id: randomUUID(), kind, content, timestamp });
+  accept(
+    kind: AcceptedKind,
+    content: string,
+    timestamp = Date.now(),
+    origin?: ThreadOrigin,
+  ): AcceptedLedgerEntry {
+    return this.appendAccepted({
+      id: randomUUID(), kind, content, timestamp, ...(origin ? { origin } : {}),
+    });
   }
 
   pending(): AcceptedLedgerEntry[] {
@@ -247,7 +265,9 @@ export class DurableMailbox {
     this.enqueued.clear();
     for (const entry of this.sessionManager.getBranch()) {
       if (isAcceptedEntry(entry)) {
-        this.accepted.set(entry.data.id, entry.data);
+        const accepted = { ...entry.data };
+        if (accepted.origin !== "user" && accepted.origin !== "model") delete accepted.origin;
+        this.accepted.set(accepted.id, accepted);
         continue;
       }
       if (isConsumedEntry(entry)) {

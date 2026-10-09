@@ -7,6 +7,8 @@ import type {
   ManagerOptions,
   SavedThread,
   SavedThreadView,
+  SteeringMode,
+  ThreadOrigin,
   ThreadService,
   ThreadEvent,
   ThreadView,
@@ -28,6 +30,8 @@ interface Record {
   driver?: AgentDriver;
   initializing?: Promise<AgentDriver>;
   run?: Promise<void>;
+  runOrigin?: ThreadOrigin;
+  takeover?: { since: number };
   started?: Promise<void>;
   sessionLeafId?: string | null;
   /** Last authoritative cumulative usage applied from the current driver. */
@@ -150,8 +154,9 @@ export class ThreadManager {
   }
 
   /** Bind authority once; models and the user UI share this small composable service. */
-  scope(caller: string): ThreadService {
+  scope(caller: string, options: { origin?: ThreadOrigin } = {}): ThreadService {
     caller = canonicalPath(caller);
+    const origin = options.origin ?? "model";
     return {
       list: () =>
         this.list().filter(
@@ -163,11 +168,16 @@ export class ThreadManager {
       transcript: (path) => this.transcript(caller, path),
       observeTranscript: (path, listener) => this.observeTranscript(caller, path, listener),
       spawn: (args, signal) => this.spawn(caller, args, signal),
-      steer: (path, message, timeoutMs) => this.steer(caller, path, message, timeoutMs),
+      steer: (path, message, timeoutMs, mode) =>
+        this.steer(caller, path, message, timeoutMs, mode, origin),
       wait: (path, timeoutMs, signal) => this.wait(caller, path, timeoutMs, signal),
       update: (message) => this.update(caller, message),
       pause: (reason) => this.pause(caller, reason),
-      stop: (path) => this.stop(caller, path),
+      requestPause: (path, reason) => this.requestPause(caller, path, reason),
+      interrupt: (path) => this.interrupt(caller, path),
+      acquireTakeover: (path) => this.acquireTakeover(caller, path),
+      releaseTakeover: (path, options) => this.releaseTakeover(caller, path, options),
+      stop: (path) => this.stop(caller, path, origin),
     };
   }
   get(path: string, caller = "/root"): ThreadView {
@@ -259,6 +269,7 @@ export class ThreadManager {
         outputTokens: storedView.outputTokens ?? 0,
       };
       delete view.startedAt;
+      delete view.takeover;
       if (view.parent !== parentPath(path)) throw new Error(`Invalid saved parent for ${path}`);
       if (active(view)) {
         view.state = "paused";
@@ -361,7 +372,7 @@ export class ThreadManager {
     this.records.set(path, record);
     if (record.contextPending) this.prepareInheritedContext(record);
     record.async = args.wait === false;
-    this.start(record, args.task);
+    this.start(record, args.task, "model");
     if (args.timeoutMs !== undefined) this.armTimeout(record, args.timeoutMs);
     return args.wait === false ? this.view(record) : this.wait(caller, path, undefined, signal);
   }
@@ -375,17 +386,20 @@ export class ThreadManager {
     path: string,
     message?: string,
     timeoutMs?: number,
+    mode: SteeringMode = "steer",
+    origin: ThreadOrigin = "model",
   ): Promise<ThreadView> {
     this.assertLive();
     caller = canonicalPath(caller);
     path = canonicalPath(path, caller);
     this.assertAccess(caller, path);
+    const record = this.record(path);
+    this.assertCallerMaySteer(caller, record, origin);
     if (message === undefined && timeoutMs === undefined)
       throw new Error("Provide message, timeoutMs, or both");
     if (timeoutMs !== undefined) assertSpawnTimeout(timeoutMs);
     if (message === undefined) return this.extendTimeout(caller, path, timeoutMs!);
     if (!message.trim()) throw new Error("Steering message must not be empty");
-    const record = this.record(path);
     const rearm = (): ThreadView => {
       if (timeoutMs !== undefined && active(record.view) && !record.stopRequested)
         this.armTimeout(record, timeoutMs);
@@ -393,7 +407,7 @@ export class ThreadManager {
     };
     for (;;) {
       this.assertLive();
-      this.assertCallerMaySteer(caller);
+      this.assertCallerMaySteer(caller, record, origin);
       if (!active(record.view)) this.assertStartableAncestors(path);
       // A detached spawn reserves immediately, but its original task must reach prompt() before steering.
       if (record.view.state === "starting") {
@@ -404,12 +418,13 @@ export class ThreadManager {
       if (record.stopRequested && active(record.view))
         throw new Error("Thread is stopping; wait for stopped state before resuming");
       if (record.view.state === "running") {
-        await record.driver!.steer(message);
+        if (mode === "followUp") await record.driver!.followUp(message, origin);
+        else await record.driver!.steer(message, origin);
         this.touch(record);
         return rearm();
       }
       this.assertCapacity();
-      this.start(record, message);
+      this.start(record, message, origin);
       return rearm();
     }
   }
@@ -470,13 +485,65 @@ export class ThreadManager {
     // Remains running until the SDK settles. No interim final answer leaks through wait().
     return this.view(record);
   }
-  async stop(caller: string, path: string): Promise<ThreadView> {
+  requestPause(caller: string, path: string, reason = "Awaiting user input"): ThreadView {
+    this.assertLive();
+    path = canonicalPath(path, caller);
+    this.assertAccess(caller, path);
+    const record = this.record(path);
+    if (!active(record.view)) throw new Error("Only a working child may be paused");
+    return this.pause(path, reason);
+  }
+  async interrupt(caller: string, path: string): Promise<ThreadView> {
+    this.requestPause(caller, path, "Interrupted by user");
+    path = canonicalPath(path, caller);
+    const record = this.record(path);
+    if (record.view.state === "starting") record.startup.abort();
+    await record.driver?.abort();
+    await record.run;
+    return this.view(record);
+  }
+  acquireTakeover(caller: string, path: string): ThreadView {
+    this.assertLive();
+    path = canonicalPath(path, caller);
+    this.assertAccess(caller, path);
+    const record = this.record(path);
+    if (!record.takeover) {
+      record.takeover = { since: Date.now() };
+      this.touch(record);
+    }
+    return this.view(record);
+  }
+  releaseTakeover(caller: string, path: string, { notify = true } = {}): ThreadView {
+    path = canonicalPath(path, caller);
+    this.assertAccess(caller, path);
+    const record = this.record(path);
+    if (!record.takeover) return this.view(record);
+    record.takeover = undefined;
+    if (notify && !this.disposed) {
+      this.touch(record);
+      this.emit({
+        kind: "update",
+        thread: this.view(record),
+        recipient: record.view.parent ?? record.view.owner,
+        message: "用户已退出接管，可以继续协调该线程。",
+      });
+    }
+    return this.view(record);
+  }
+  async stop(caller: string, path: string, origin: ThreadOrigin = "model"): Promise<ThreadView> {
     path = canonicalPath(path, caller);
     this.assertAccess(caller, path);
     const record = this.record(path);
     const targets = [...this.records.values()].filter(
       (item) => item === record || (isDescendant(item.view.path, path) && active(item.view)),
     );
+    if (
+      origin === "model" &&
+      [...this.records.values()].some(
+        (item) => item.takeover && (item === record || isDescendant(item.view.path, path)),
+      )
+    )
+      throw new Error("Thread is under user takeover");
     for (const item of targets) {
       item.stopRequested = true;
       item.startup.abort();
@@ -568,6 +635,7 @@ export class ThreadManager {
         recipient: record.view.parent ?? record.view.owner,
         timeoutMs,
         recentOutput: this.recentOutput(record),
+        origin: record.runOrigin ?? "model",
       });
     }, timeoutMs);
     record.timeoutTimer.unref?.();
@@ -604,6 +672,7 @@ export class ThreadManager {
     this.epoch++;
     const records = [...this.records.values()];
     for (const record of records) {
+      record.takeover = undefined;
       record.detachTranscript?.();
       record.detachTranscript = undefined;
       record.transcriptSource = undefined;
@@ -622,8 +691,9 @@ export class ThreadManager {
     );
   }
 
-  private start(record: Record, message: string): void {
+  private start(record: Record, message: string, origin: ThreadOrigin): void {
     this.freezeElapsed(record);
+    record.runOrigin = origin;
     record.pauseRequested = false;
     record.stopRequested = false;
     record.startup = new AbortController();
@@ -644,13 +714,14 @@ export class ThreadManager {
         if (contextReady) await abortable(contextReady, record.startup.signal);
         record.startup.signal.throwIfAborted();
         const driver = await this.ensureDriver(record);
+        record.startup.signal.throwIfAborted();
         if (record.stopRequested || this.disposed) {
           record.view.state = "stopped";
           return;
         }
         const task = driver.prompt(message);
         record.view.state = "running";
-        record.view.status = "Working";
+        if (!record.pauseRequested) record.view.status = "Working";
         this.touch(record);
         markStarted();
         await task;
@@ -665,9 +736,18 @@ export class ThreadManager {
         } else if (record.view.state === "stopped")
           record.view.status = "Stopped; session retained";
       } catch (error) {
-        record.view.state = record.stopRequested ? "stopped" : "failed";
-        record.view.error = errorText(error);
-        record.view.status = record.stopRequested ? "Stopped; session retained" : record.view.error;
+        record.view.state = record.stopRequested
+          ? "stopped"
+          : record.pauseRequested
+            ? "paused"
+            : "failed";
+        if (record.view.state === "paused") {
+          delete record.view.error;
+          record.view.status = "Interrupted by user";
+        } else {
+          record.view.error = errorText(error);
+          record.view.status = record.stopRequested ? "Stopped; session retained" : record.view.error;
+        }
       } finally {
         this.clearTimeout(record);
         this.freezeElapsed(record);
@@ -675,6 +755,7 @@ export class ThreadManager {
         record.liveOutputTokens = 0;
         record.liveCostUsd = undefined;
         markStarted(); // Failed/cancelled initialization must also release callers waiting to steer.
+        const settledRun = record.run;
         this.touch(record);
         if (!this.disposed && epoch === this.epoch)
           this.emit({
@@ -682,7 +763,10 @@ export class ThreadManager {
             thread: this.view(record),
             recipient: record.view.parent ?? record.view.owner,
             async: record.async === true,
+            origin,
           });
+        // 通知回调可能同步恢复线程，不能清掉新一轮的来源。
+        if (record.run === settledRun) record.runOrigin = undefined;
       }
     });
     this.touch(record);
@@ -915,6 +999,7 @@ export class ThreadManager {
   private view(record: Record): ThreadView {
     const view = structuredClone({
       ...record.view,
+      ...(record.takeover ? { takeover: true } : {}),
       sessionFile: record.driver ? record.driver.sessionFile : record.view.sessionFile,
     });
     if (record.liveInputTokens) view.inputTokens = (view.inputTokens ?? 0) + record.liveInputTokens;
@@ -931,7 +1016,8 @@ export class ThreadManager {
   private assertLive(): void {
     if (this.disposed) throw new Error("Thread manager has shut down");
   }
-  private assertCallerMaySteer(caller: string): void {
+  private assertCallerMaySteer(caller: string, record: Record, origin: ThreadOrigin): void {
+    if (origin === "model" && record.takeover) throw new Error("Thread is under user takeover");
     if (caller !== "/root" && this.record(caller).stopRequested)
       throw new Error("Stopping agents may not steer descendants");
   }

@@ -42,6 +42,8 @@ export interface AgentType {
   baseFilePath?: string;
 }
 export type ThreadState = "starting" | "running" | "paused" | "completed" | "failed" | "stopped";
+export type ThreadOrigin = "user" | "model";
+export type SteeringMode = "steer" | "followUp";
 export interface ThreadView {
   path: string;
   parent: string | null;
@@ -74,6 +76,8 @@ export interface ThreadView {
   costUsd?: number;
   /** Stable lifetime identity for cost accounting, retained across resumes/reloads. */
   costId?: string;
+  /** 仅在当前进程中生效，不写入注册表。 */
+  takeover?: boolean;
 }
 export type DriverEvent =
   | { kind: "settings"; model: string; thinkingLevel: ThinkingLevel }
@@ -123,7 +127,8 @@ export type TranscriptListener = (snapshot: TranscriptSnapshot) => void;
 
 export interface AgentDriver {
   prompt(message: string): Promise<void>;
-  steer(message: string): Promise<void>;
+  steer(message: string, origin?: ThreadOrigin): Promise<void>;
+  followUp(message: string, origin?: ThreadOrigin): Promise<void>;
   snapshot(): AgentMessage[];
   observeTranscript?(listener: TranscriptListener): TranscriptObservation;
   output(): string;
@@ -190,10 +195,19 @@ export interface ThreadService {
     signal?: AbortSignal,
   ): Promise<ThreadView>;
   /** message and/or timeoutMs (30s–5min). timeoutMs alone only re-arms a running child's report-only timeout. */
-  steer(path: string, message?: string, timeoutMs?: number): Promise<ThreadView>;
+  steer(
+    path: string,
+    message?: string,
+    timeoutMs?: number,
+    mode?: SteeringMode,
+  ): Promise<ThreadView>;
   wait(path: string, timeoutMs?: number, signal?: AbortSignal): Promise<ThreadView>;
   update(message: string): ThreadView;
   pause(reason: string): ThreadView;
+  requestPause(path: string, reason?: string): ThreadView;
+  interrupt(path: string): Promise<ThreadView>;
+  acquireTakeover(path: string): ThreadView;
+  releaseTakeover(path: string, options?: { notify?: boolean }): ThreadView;
   stop(path: string): Promise<ThreadView>;
 }
 export type DriverFactory = (options: DriverOptions) => Promise<AgentDriver>;
@@ -201,7 +215,13 @@ export type ThreadEvent =
   | { kind: "change"; thread: ThreadView }
   | { kind: "metrics"; thread: ThreadView }
   | { kind: "update"; thread: ThreadView; message: string; recipient: string }
-  | { kind: "settled"; thread: ThreadView; recipient: string; async: boolean }
+  | {
+      kind: "settled";
+      thread: ThreadView;
+      recipient: string;
+      async: boolean;
+      origin: ThreadOrigin;
+    }
   /** A spawn timeout elapsed while the child is still running. The child is NOT stopped. */
   | {
       kind: "timeout";
@@ -209,6 +229,7 @@ export type ThreadEvent =
       recipient: string;
       timeoutMs: number;
       recentOutput: string;
+      origin: ThreadOrigin;
     };
 export interface ManagerOptions {
   createDriver: DriverFactory;

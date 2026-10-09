@@ -21,6 +21,7 @@ function setup() {
             gates.push(release);
           }),
         steer: async () => {},
+        followUp: async () => {},
         snapshot: () => [
           {
             role: "assistant",

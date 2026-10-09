@@ -62,6 +62,7 @@ test(
     release({
       prompt: async () => {},
       steer: async () => {},
+      followUp: async () => {},
       snapshot: () => [],
       output: () => "",
       abort: async () => {},
@@ -98,6 +99,7 @@ test("stopped idle restore reopens read-only with a fresh controller and tracks 
         },
         prompt: async () => {},
         steer: async () => {},
+        followUp: async () => {},
         snapshot: () => messages,
         output: () => "",
         abort: async () => {},

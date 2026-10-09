@@ -37,6 +37,7 @@ for (const scenario of ["settled", "running", "failed-prompt", "all-events"]) {
             if (scenario === 'failed-prompt') throw new Error('model failed');
           },
           steer: async () => {}, snapshot: () => [], output: () => 'answer',
+          followUp: async () => {},
           abort: async () => {}, dispose: () => {}, sendUpdate: () => {},
         }),
       });

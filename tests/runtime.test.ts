@@ -737,7 +737,14 @@ test("isolated real SDK driver without credentials", async (t) => {
       const count = calls;
       const run = driver.prompt("pause task");
       await started;
-      await driver.steer("queued refinement");
+      await driver.steer("queued refinement", "user");
+      await driver.followUp("queued follow-up", "user");
+      assert.deepEqual(
+        new DurableMailbox(SessionManager.open(driver.sessionFile!)).pending()
+          .filter((entry) => entry.kind !== "update")
+          .map((entry) => [entry.kind, entry.origin]),
+        [["steer", "user"], ["followUp", "user"]],
+      );
       release();
       await run;
       assert.equal(calls, count + 1);
@@ -758,6 +765,11 @@ test("isolated real SDK driver without credentials", async (t) => {
       next = answer("resumed");
       await reopened.prompt("resume");
       assert.equal(reopened.output(), "resumed");
+      for (const text of ["queued refinement", "queued follow-up"]) {
+        const queued = reopened.snapshot().filter((msg) => msg.role === "user" && JSON.stringify(msg.content).includes(text));
+        assert.equal(queued.length, 1);
+        assert.equal((queued[0] as unknown as Record<string, any>)[MAILBOX_FIELD].origin, "user");
+      }
       assert.ok(
         requests
           .slice(resumeRequests)

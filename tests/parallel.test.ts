@@ -21,6 +21,7 @@ function fixture(t: TestContext, options: Partial<ManagerOptions> = {}) {
         await new Promise<void>((resolve) => running.set(path, resolve));
       },
       steer: async () => {},
+      followUp: async () => {},
       snapshot: () => [],
       output: () => "done",
       abort: async () => {

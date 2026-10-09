@@ -39,6 +39,7 @@ function manager(options: Partial<ManagerOptions> = {}) {
     rootSnapshot: () => [], getType: () => definition, toolsFor: () => [],
     createDriver: async () => ({
       prompt: async () => {}, steer: async () => {}, snapshot: () => [], output: () => "Done",
+      followUp: async () => {},
       abort: async () => {}, dispose() {}, sendUpdate() {},
     }),
     ...options,
