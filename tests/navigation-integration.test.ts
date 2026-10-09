@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
-import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/keybindings.js";
 import { setKeybindings, TuiMainScreen, type Terminal } from "@earendil-works/pi-tui";
 import piSubagent from "../src/index.ts";
@@ -12,7 +12,7 @@ import { DEFAULT_MANAGER_SETTINGS, loadManagerSettings, saveManagerSettings, LOA
 import { AGENT_LOADERS } from "../src/ui/agent-loader.ts";
 import { ThreadManager } from "../src/orch/manager.ts";
 import type { ThreadOrigin, ThreadView } from "../src/types.ts";
-import { AgentNavigationEditor } from "../src/ui/agent-navigation-editor.ts";
+import { AgentNavigationEditor, DECORATED_EDITOR_FACTORY } from "../src/ui/agent-navigation-editor.ts";
 import { StatusDialog } from "../src/ui/status-ui.ts";
 import { LiveAgentView } from "../src/ui/live-agent-view.ts";
 import { DialogMenu } from "../src/ui/dialog.ts";
@@ -56,7 +56,7 @@ async function fixture(
   }) => Promise<void>,
   options: {
     mode?: "tui" | "rpc"; hasUI?: boolean; draft?: string;
-    competingEditor?: boolean; reason?: "startup" | "resume";
+    competingEditor?: boolean | Function; reason?: "startup" | "resume";
     threads?: ThreadView[];
     widgetMode?: "full" | "minimal";
     nerdFontIcons?: boolean;
@@ -107,6 +107,10 @@ async function fixture(
   };
   let editor: AgentNavigationEditor | undefined;
   let installations = 0;
+  // Simulates Pi's single editor slot; `true` is an editor without the CustomEditor surface.
+  let currentFactory: Function | undefined = typeof options.competingEditor === "function"
+    ? options.competingEditor
+    : options.competingEditor ? () => ({ focused: false, render: () => ["plain editor"] }) : undefined;
   let widget: { render(width: number): string[]; dispose?(): void } | undefined;
   let command: any;
   const pi = {
@@ -132,9 +136,10 @@ async function fixture(
       },
       notify() {}, custom: driver.custom,
       getEditorText: () => options.draft ?? "",
-      getEditorComponent: () => options.competingEditor ? (() => ({})) : undefined,
+      getEditorComponent: () => currentFactory,
       setEditorComponent(factory: Function) {
         installations++;
+        currentFactory = factory;
         editor = factory(host, {
           borderColor: (text: string) => text,
           selectList: {
@@ -532,17 +537,112 @@ test("root shutdown cancels queued collapse", async () => {
   }, { threads: [thread("running")] });
 });
 
-test("non-TUI contexts and existing editors leave the custom-editor slot untouched", async () => {
+test("non-TUI contexts and drafts leave the editor slot untouched; non-CustomEditor editors are kept as is", async () => {
   for (const options of [
     { mode: "rpc" as const }, { hasUI: false },
     { draft: "existing draft" }, { competingEditor: true },
   ]) {
-    await fixture(async ({ installations, command, ctx, driver }) => {
-      assert.equal(installations(), 0);
+    await fixture(async ({ installations, command, ctx, driver, editor }) => {
+      if (options.competingEditor) {
+        // Re-installed through our factory, but the plain editor is returned untouched.
+        assert.equal(installations(), 1);
+        const plain = editor() as unknown as Record<string, unknown>;
+        assert.deepEqual(Object.keys(plain).sort(), ["focused", "render"]);
+        assert.deepEqual((plain.render as () => string[])(), ["plain editor"]);
+      } else assert.equal(installations(), 0);
       if (options.mode === undefined && options.hasUI !== false) {
         await command.handler("tree", ctx);
         assert.equal(driver.stats.outerOpens, 1, "existing editors retain command navigation");
       }
     }, options);
   }
+});
+
+/** Mirrors pi-jielumoon's SakuraEditor: a CustomEditor subclass that only reframes render(). */
+class FramedEditor extends CustomEditor {
+  static built = 0;
+  dispatched: string[] = [];
+  constructor(tui: any, theme: any, keys: any) {
+    super(tui, theme, keys, { paddingX: 0 });
+    FramedEditor.built++;
+  }
+  override render(width: number): string[] {
+    return ["╭框╮", ...super.render(Math.max(1, width - 2)).map((line) => `│${line}`)];
+  }
+}
+// Counts stock dispatches without overriding handleInput on the subclass itself.
+const stockHandleInput = CustomEditor.prototype.handleInput;
+
+test("已有 CustomEditor（类 Sakura 外框）时装饰而非替换：保留渲染与输入，边界左右键生效", async () => {
+  FramedEditor.built = 0;
+  const original = (tui: any, theme: any, keys: any) => new FramedEditor(tui, theme, keys);
+  const spy = mock.method(CustomEditor.prototype, "handleInput", function (this: FramedEditor, data: string) {
+    this.dispatched?.push(data);
+    return stockHandleInput.call(this, data);
+  });
+  try {
+    await fixture(async ({ editor, driver, widget, installations, ctx, hooks }) => {
+      assert.equal(installations(), 1);
+      const main = editor() as unknown as FramedEditor;
+      assert.ok(main instanceof FramedEditor, "the other extension's editor instance is kept");
+      assert.equal(main.render(40)[0], "╭框╮", "its rendering is untouched");
+      assert.ok(Object.hasOwn(main, "handleInput"), "only this instance's handleInput is wrapped");
+      const installed = ctx.ui.getEditorComponent() as any;
+      assert.equal(installed[DECORATED_EDITOR_FACTORY], original, "wrapper exposes the decorated factory");
+
+      main.handleInput("\x1b[D");
+      await settle();
+      assert.equal(driver.stats.outerOpens, 1, "Left at the draft start opens the tree");
+      assert.deepEqual(main.dispatched, ["\x1b[D"], "exactly one stock dispatch per key");
+
+      main.handleInput("ab");
+      assert.equal(main.getText(), "ab", "typing still reaches the decorated editor");
+      main.handleInput("\x1b[D");
+      await settle();
+      assert.equal(driver.stats.outerOpens, 1, "Left inside the draft only moves the cursor");
+      assert.deepEqual(main.getCursor(), { line: 0, col: 1 });
+      const full = widget().length;
+      assert.ok(full > 1);
+      main.handleInput("\x1b[C");
+      await settle();
+      assert.equal(widget().length, full, "Right that moves the cursor does not collapse");
+      main.handleInput("\x1b[C");
+      await settle();
+      assert.equal(widget().length, 1, "Right at the draft end collapses the widget");
+
+      // Bracketed paste never triggers navigation, even when it leaves the cursor at a boundary.
+      main.setText("");
+      main.handleInput("\x1b[200~\x1b[D\x1b[201~");
+      await settle();
+      assert.equal(driver.stats.outerOpens, 1, "paste is excluded");
+
+      await hooks.get("session_shutdown")!({}, ctx);
+      assert.equal(Object.hasOwn(main, "handleInput"), false, "shutdown unwraps the instance");
+    }, { competingEditor: original, threads: [thread("running")] });
+  } finally {
+    spy.mock.restore();
+  }
+});
+
+test("会话重新安装时包装原始工厂而非自己的包装，不会叠加两层导航", async () => {
+  FramedEditor.built = 0;
+  const original = (tui: any, theme: any, keys: any) => new FramedEditor(tui, theme, keys);
+  await fixture(async ({ editor, driver, installations, ctx, hooks }) => {
+    const first = editor() as unknown as FramedEditor;
+    const wrapper = ctx.ui.getEditorComponent();
+    // Same extension instance, slot still holds our wrapper (e.g. a replacement session_start).
+    await hooks.get("session_start")!({ reason: "resume" }, ctx);
+    assert.equal(installations(), 2);
+    assert.equal(FramedEditor.built, 2, "the original factory builds each editor exactly once");
+    const second = editor() as unknown as FramedEditor;
+    assert.notEqual(second, first);
+    assert.notEqual(ctx.ui.getEditorComponent(), wrapper);
+    assert.equal((ctx.ui.getEditorComponent() as any)[DECORATED_EDITOR_FACTORY], original);
+    second.handleInput("\x1b[D");
+    await settle();
+    assert.equal(driver.stats.outerOpens, 1, "one navigation layer, one tree");
+    first.handleInput("\x1b[D");
+    await settle();
+    assert.equal(driver.stats.outerOpens, 1, "the replaced instance no longer navigates");
+  }, { competingEditor: original, threads: [thread("running")] });
 });

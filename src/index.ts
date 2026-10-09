@@ -12,7 +12,13 @@ import { ThreadManager } from "./orch/manager.ts";
 import { loadManagerSettings } from "./prefs/settings.ts";
 import { configureAgents } from "./ui/settings-ui.ts";
 import { AgentNavigationController } from "./ui/status-ui.ts";
-import { AgentNavigationEditor } from "./ui/agent-navigation-editor.ts";
+import {
+  AgentNavigationEditor,
+  attachAgentNavigation,
+  DECORATED_EDITOR_FACTORY,
+  type AgentNavigationEditorOptions,
+  type AgentNavigationHandle,
+} from "./ui/agent-navigation-editor.ts";
 import { createDriverFactory } from "./orch/runtime.ts";
 import { createInheritedToolSource } from "./orch/inherited-tools.ts";
 import { subagentPrompt } from "./orch/prompt.ts";
@@ -93,8 +99,11 @@ export default function piSubagent(pi: ExtensionAPI): void {
     summaryRunning = false;
   };
   let navigation = new AgentNavigationController();
-  let navigationEditor: AgentNavigationEditor | undefined;
-  let navigationEditorFactory: Parameters<ExtensionContext["ui"]["setEditorComponent"]>[0];
+  type EditorFactory = NonNullable<Parameters<ExtensionContext["ui"]["setEditorComponent"]>[0]>;
+  let navigationEditor: AgentNavigationHandle | undefined;
+  let navigationEditorFactory: EditorFactory | undefined;
+  // Another extension's factory that ours decorates, when it owned the slot first.
+  let decoratedFactory: EditorFactory | undefined;
   let navigationGeneration = 0;
   const closeNavigation = (disposeEditor = false) => {
     navigationGeneration++;
@@ -105,10 +114,15 @@ export default function piSubagent(pi: ExtensionAPI): void {
     }
   };
   const installNavigationEditor = (ctx: ExtensionContext, seedHistory: boolean) => {
-    // Pi has one custom-editor slot: do not replace another integration.
     if (!ctx.hasUI || ctx.mode !== "tui" || !ctx.ui.setEditorComponent) return;
+    // Pi has one custom-editor slot. If another integration owns it (e.g. a framed
+    // editor), decorate that editor instead of replacing it. Reinstalling over our
+    // own wrapper must wrap the original factory again, never our wrapper.
     const existingFactory = ctx.ui.getEditorComponent?.();
-    if (existingFactory && existingFactory !== navigationEditorFactory) return;
+    const baseFactory =
+      existingFactory && existingFactory === navigationEditorFactory
+        ? decoratedFactory
+        : existingFactory;
     // The host only transfers raw text, not cursor/undo/expanded-paste state.
     if (ctx.ui.getEditorText?.()) return;
     const history = buildSessionContext(ctx.sessionManager.getBranch()).messages.flatMap(
@@ -125,8 +139,8 @@ export default function piSubagent(pi: ExtensionAPI): void {
         ];
       },
     );
-    navigationEditorFactory = (tui, theme, keys) => {
-      const editor = new AgentNavigationEditor(tui, theme, keys, {
+    const factory: EditorFactory = (tui, theme, keys) => {
+      const options: AgentNavigationEditorOptions = {
         // Initial startup hydrates after session_start; replacement editors do not.
         initialHistory: seedHistory ? history : undefined,
         generation: () => navigationGeneration,
@@ -166,11 +180,25 @@ export default function piSubagent(pi: ExtensionAPI): void {
         },
         onError: (error) =>
           context?.ui.notify(error instanceof Error ? error.message : String(error), "error"),
-      });
-      navigationEditor = editor;
+      };
+      // A rebuilt editor replaces the previous instance; drop its queued work.
+      navigationEditor?.dispose();
+      if (!baseFactory) {
+        const editor = new AgentNavigationEditor(tui, theme, keys, options);
+        navigationEditor = editor;
+        return editor;
+      }
+      // Keep the other extension's editor (rendering, input, autocomplete);
+      // add arrows only when it exposes the public CustomEditor surface.
+      const editor = baseFactory(tui, theme, keys);
+      navigationEditor = attachAgentNavigation(editor, keys, options);
       return editor;
     };
-    ctx.ui.setEditorComponent(navigationEditorFactory);
+    if (baseFactory)
+      Object.defineProperty(factory, DECORATED_EDITOR_FACTORY, { value: baseFactory });
+    navigationEditorFactory = factory;
+    decoratedFactory = baseFactory;
+    ctx.ui.setEditorComponent(factory);
   };
   let persistenceSignature = "";
   let migrationRequested = false;
