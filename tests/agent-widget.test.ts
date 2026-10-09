@@ -4,8 +4,11 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { Theme, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { AGENT_COLORS } from "../src/prefs/config.ts";
 import { buildStatusTree, type StatusRow } from "../src/ui/status-ui.ts";
-import { renderAgentSummary, renderAgentTree, updateWidget } from "../src/ui/ui.ts";
+import { renderAgentSummary, renderAgentTree, updateWidget as updateWidgetWithStyle } from "../src/ui/ui.ts";
 import type { ThreadView } from "../src/types.ts";
+
+const updateWidget: typeof updateWidgetWithStyle = (ctx, threads, mode, icons, ended, loader) =>
+  updateWidgetWithStyle(ctx, threads, mode, icons, ended, loader, { widgetStyle: "default" });
 
 function thread(path: string, patch: Partial<ThreadView> = {}): ThreadView {
   const slash = path.lastIndexOf("/");
@@ -525,6 +528,7 @@ test("updateWidget pins the tree above the editor, clears when empty, and uses s
       mode,
       ui: {
         theme,
+        setStatus() {},
         setWidget: (_key: string, content: unknown, options: unknown) => {
           calls.push({ content, options });
         },
@@ -574,6 +578,7 @@ test("widget collapses only after the root turn ends and every real agent is idl
     mode: "tui",
     ui: {
       theme,
+      setStatus() {},
       setWidget: (_key: string, value: unknown) => {
         content = value;
       },
@@ -707,6 +712,7 @@ test("updateWidget retains full default and switches minimal/full in TUI and RPC
     mode: "tui",
     ui: {
       theme,
+      setStatus() {},
       setWidget: (_key: string, content: unknown, options: unknown) => {
         calls.push({ content, options });
       },
@@ -763,6 +769,7 @@ test("full widget status strip resolves the current theme at render time", () =>
       get theme() {
         return current;
       },
+      setStatus() {},
       setWidget: (_key: string, value: unknown) => {
         content = value;
       },
@@ -802,6 +809,7 @@ test("minimal widget resolves live themes without allocating elapsed-time timers
       get theme() {
         return current;
       },
+      setStatus() {},
       setWidget: (_key: string, value: unknown) => {
         content = value;
       },
@@ -828,4 +836,47 @@ test("minimal widget resolves live themes without allocating elapsed-time timers
   assert.ok(second[0]!.includes(current.fg("muted", " · ← browser")));
   assert.equal(interval.mock.callCount(), 0);
   component.dispose();
+});
+
+test("未指定风格时 updateWidget 走 jielumoon：宽屏分组两列、窄屏单列，接管徽标和状态尾巴保留", () => {
+  let content: unknown;
+  const statuses = new Map<string, string | undefined>();
+  const ctx = {
+    hasUI: true,
+    mode: "tui",
+    ui: {
+      theme,
+      setStatus: (key: string, value: string | undefined) => statuses.set(key, value),
+      setWidget: (_key: string, value: unknown) => {
+        content = value;
+      },
+    },
+  } as unknown as ExtensionContext;
+  updateWidgetWithStyle(ctx, [
+    thread("/root/a/held", { takeover: true, state: "paused" }),
+    thread("/root/b/work"),
+  ]);
+  assert.equal(typeof content, "function");
+  const widget = (content as (tui: { requestRender(): void }) => {
+    render(width: number): string[];
+    dispose(): void;
+  })({ requestRender() {} });
+  try {
+    const wide = plain(widget.render(120));
+    const narrow = plain(widget.render(60));
+    // 含运行中线程的分组排在前。
+    assert.match(wide[0]!, /^\/root\/b\s+\/root\/a\s*$/, "宽屏两个分组并排");
+    assert.equal(narrow[0]!.trim(), "/root/b");
+    assert.ok(narrow.findIndex((line) => line.trim() === "/root/a") > 1, "窄屏第二组另起一行");
+    assert.ok(narrow.length > wide.length, "窄屏单列堆叠");
+    for (const lines of [wide, narrow, plain(widget.render(24))]) {
+      const held = lines.find((line) => line.includes("已暂停"));
+      assert.ok(held, lines.join("\n"));
+      assert.match(held!, /接管 已暂停/);
+    }
+    assert.ok(!wide.join("\n").includes("Agents"));
+  } finally {
+    widget.dispose();
+  }
+  assert.match(statuses.get("jielumoon-agents")!, /1 运行中.*1 已暂停/);
 });

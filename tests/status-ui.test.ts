@@ -147,7 +147,7 @@ async function until<T>(read: () => T | undefined, label: string): Promise<T> {
 
 function treeTitle(lines: string[]) {
   const title = stripTerminalSequences(lines[0] ?? "");
-  const match = title.match(/Agents tree\s+(\d+) agents?\s+(\d+)-(\d+)\/(\d+)/);
+  const match = title.match(/子代理线程树\s+(\d+) 个子代理\s+(\d+)-(\d+)\/(\d+)/);
   assert.ok(match, title);
   return {
     agents: Number(match[1]),
@@ -252,7 +252,7 @@ function launchTree(list: () => ThreadView[], selectedPath?: string, rows = 16,
       return renders;
     },
     async close() {
-      releaseSelect("Back");
+      releaseSelect("返回");
       mounted.at(-1)?.handleInput(ESC);
       await done.catch(() => {});
     },
@@ -361,9 +361,9 @@ test("status dialog renders live, sanitized hierarchy and keeps the selected pat
     () => {},
   );
   const first = plain(dialog.render(100));
-  assert.match(first, /Agents status/);
+  assert.match(first, /子代理状态/);
   assert.match(selectedLine(dialog.render(100)), /\/root/);
-  assert.match(first, /missing parent/);
+  assert.match(first, /父线程缺失/);
   assert.equal(first.includes("\x1b") || first.includes("\x00"), false);
   assert.match(first, /badred/);
   const beforeKeys = calls;
@@ -429,7 +429,7 @@ test("status dialog folds, pages, and confirms only real threads", () => {
   dialog.handleInput(PAGE_UP);
   assert.notEqual(selected(), jumped);
   dialog.handleInput(HOME);
-  assert.match(selected(), /\/root  main/);
+  assert.match(selected(), /\/root  主线程/);
   dialog.handleInput(PAGE_DOWN);
   assert.match(selected(), /item-/);
   moveTo(dialog, "/root/gone");
@@ -448,7 +448,7 @@ test("status dialog stays inside short and narrow terminals", () => {
   ];
   for (const width of [0, 1, 3, 20, 80]) {
     for (const rows of [1, 3, 4, 8, 24]) {
-      for (const title of [undefined, "Agents tree"]) {
+      for (const title of [undefined, "子代理线程树"]) {
         const lines = new StatusDialog(
           host(rows),
           theme,
@@ -537,7 +537,7 @@ test("showAgentStatus inspects through thread select by default; both dialogs de
   const ctx = uiContext({
     select: async (title: string) => {
       selects.push(title);
-      return "Back";
+      return "返回";
     },
     custom: (factory: Function) =>
       new Promise<string | undefined>((resolve) => {
@@ -652,7 +652,7 @@ test("tree inspection steers a nested agent in place and preserves tree navigati
     viewer.handleInput("continue with the failing tests");
     viewer.handleInput(ENTER);
     await until(
-      () => (plain(viewer.render(100)).includes("Steering sent") ? true : undefined),
+      () => (plain(viewer.render(100)).includes("引导消息已发送") ? true : undefined),
       "steer completion",
     );
     assert.deepEqual(tree.steers, [{ path, message: "continue with the failing tests" }]);
@@ -854,7 +854,7 @@ test("导航内确认或取消不重新挂载实时视图，也不提前释放�
 test("navigation root Enter closes with no execution effect; empty tree has a useful hint", async () => {
   const tree = launchTree(() => []);
   const dialog = await until(() => tree.mounted[0], "empty tree");
-  assert.match(plain(dialog.render(100)), /No agents yet/);
+  assert.match(plain(dialog.render(100)), /暂无子代理/);
   dialog.handleInput(ENTER);
   await tree.done;
   assert.equal(tree.opens, 1);
@@ -1003,20 +1003,20 @@ test("i Actions retains existing operations in the same overlay and saves folds 
   const threads = service(() => [thread("/root/a"), thread("/root/a/deep")]);
   const driver = createDialogDriver({
     theme,
-    choices: ["Back"],
+    choices: ["返回"],
     onMenu(menu: DialogMenu, labels) {
       actions++;
       assert.match(menu.title, /\/root\/a/);
       assert.deepEqual(labels, [
-        "View output",
-        "View transcript",
-        "Send input / resume",
+        "查看输出",
+        "查看会话记录",
+        "发送输入／恢复",
         "暂停",
         "中断",
-        "Stop",
+        "停止",
         "接管",
-        "Children",
-        "Back",
+        "子线程",
+        "返回",
       ]);
     },
   });
@@ -1131,7 +1131,7 @@ test("Ctrl+C in the tree stops every live agent once via its top-most live ances
     { ...base, stop: async (path: string) => (stopped.push(path), threads[0]!) } as ThreadService,
     () => assert.fail("Ctrl+C must not close the tree"),
   );
-  assert.match(plain(dialog.render(160)), /Ctrl\+C stop all/);
+  assert.match(plain(dialog.render(160)), /Ctrl\+C 全部停止/);
   dialog.handleInput("\x03");
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(stopped.sort(), ["/root/a", "/root/d"]);

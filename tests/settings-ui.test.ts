@@ -553,6 +553,20 @@ for (const width of [32, 80]) {
 }
 
 
+test("组件风格可保存，取消保留原值，恢复默认使用 jielumoon", async (t) => {
+  const saved = await run(t, ["widgetStyle", "default", "save"]);
+  assert.equal(saved.value(0, "widgetStyle"), "Jielumoon");
+  assert.equal(saved.value(2, "widgetStyle"), "Default");
+  assert.equal(saved.loaded.settings.widgetStyle, "default");
+  const canceled = await run(t, ["widgetStyle", "default", "cancel"]);
+  assert.equal(canceled.applied, 0);
+  assert.equal(canceled.loaded.settings.widgetStyle, "jielumoon");
+  const restored = await run(t, ["defaults", "save"], {
+    settings: { ...DEFAULT_MANAGER_SETTINGS, widgetStyle: "default" },
+  });
+  assert.equal(restored.loaded.settings.widgetStyle, "jielumoon");
+});
+
 test("[labs] Cost display offers and saves all three transports", async (t) => {
   for (const mode of ["pi-footer-event", "pi-footer-status", "pi-status"] as const) {
     const result = await run(t, ["costDisplay", mode, "save"]);

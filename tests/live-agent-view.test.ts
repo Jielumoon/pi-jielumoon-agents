@@ -144,7 +144,7 @@ test("live viewer shows assistant/tool streams and browsing never sends input", 
   await tick();
   let content = live.view.render(120).join("\n");
   assert.match(content, /观察中/);
-  assert.match(content, /inherited messages collapsed/);
+  assert.match(content, /条继承消息已折叠/);
   assert.match(content, /child task/);
   assert.doesNotMatch(content, /parent context/);
   live.emit(
@@ -175,7 +175,7 @@ test("live viewer shows assistant/tool streams and browsing never sends input", 
   );
   content = live.view.render(120).join("\n");
   assert.match(content, /partial assistant/);
-  assert.match(content, /\$ build — running/);
+  assert.match(content, /\$ build — 运行中/);
   assert.match(content, /partial tool output/);
   // Preview detail shows the first three rendered thinking rows.
   assert.match(content, /private thinking 0/);
@@ -215,7 +215,7 @@ test("bottom input sends Enter to the inspected descendant through the steering 
       const bottom = stripTerminalSequences(live.view.render(100).at(-1)!).trimEnd();
       assert.equal(
         bottom,
-        " Steer > ctlr focus on tests 界🙂",
+        " 引导 > ctlr focus on tests 界🙂",
         "input keeps one column of left padding",
       );
       assert.equal(live.viewport.showInherited, undefined);
@@ -225,8 +225,8 @@ test("bottom input sends Enter to the inspected descendant through the steering 
       live.view.handleInput("\r");
       await tick();
       assert.deepEqual(live.steers, [{ path, message: "ctlr focus on tests 界🙂" }]);
-      assert.equal(stripTerminalSequences(live.view.render(100).at(-1)!).trimEnd(), " Steer >");
-      assert.match(live.view.render(100).join("\n"), /Steering sent/);
+      assert.equal(stripTerminalSequences(live.view.render(100).at(-1)!).trimEnd(), " 引导 >");
+      assert.match(live.view.render(100).join("\n"), /引导消息已发送/);
       assert.deepEqual(live.done, [], "sending leaves the viewer open");
       live.view.handleInput("unsent draft");
       live.view.handleInput("\x1b");
@@ -286,7 +286,7 @@ test("pending steering blocks duplicate submissions and preserves edits made whi
     live.view.handleInput("\r");
     live.view.handleInput("\r");
     assert.equal(live.steers.length, 1);
-    assert.match(live.view.render(100).join("\n"), /Sending steering/);
+    assert.match(live.view.render(100).join("\n"), /正在发送引导消息/);
     live.view.handleInput("\x15");
     live.view.handleInput("next draft");
     finish(snapshot().thread!);
@@ -311,14 +311,14 @@ test("failed steering keeps the draft for retry and sanitizes error feedback", a
     live.view.handleInput("\r");
     await tick();
     const lines = live.view.render(100);
-    assert.match(lines.join("\n"), /Steering failed: capacity full/);
+    assert.match(lines.join("\n"), /引导消息发送失败： capacity full/);
     assert.doesNotMatch(lines[1]!, /\x1b\[31m|\x00/);
     assert.match(stripTerminalSequences(lines.at(-1)!), /try again/);
     live.view.handleInput("\r");
     await tick();
     assert.equal(live.steers.length, 2);
-    assert.match(live.view.render(100).join("\n"), /Steering sent/);
-    assert.equal(stripTerminalSequences(live.view.render(100).at(-1)!).trimEnd(), " Steer >");
+    assert.match(live.view.render(100).join("\n"), /引导消息已发送/);
+    assert.equal(stripTerminalSequences(live.view.render(100).at(-1)!).trimEnd(), " 引导 >");
   } finally {
     live.view.dispose();
   }
@@ -560,8 +560,8 @@ test("tool calls and results show only three preview rows while messages stay co
   for (const prefix of ["steer", "agent", "update", "stream"])
     for (let index = 0; index < 6; index++) assert.ok(content.includes(`${prefix} ${index}`));
   assert.match(content, /read file\.ts:1-100/);
-  assert.match(content, /Tool result: read/);
-  assert.match(content, /\$ build — completed \(error\) \(nested\)/);
+  assert.match(content, /工具结果： read/);
+  assert.match(content, /\$ build — 已完成（错误）（嵌套）/);
   for (const prefix of ["output", "running output"]) {
     for (let index = 0; index < 3; index++) assert.ok(content.includes(`${prefix} ${index}`));
     assert.ok(!content.includes(`${prefix} 3`));
@@ -668,22 +668,22 @@ test("t cycles preview, compact and full detail for tool calls and thinking", as
     assert.match(content, /thought 0/);
     assert.doesNotMatch(content, /thought 3/);
     live.view.handleInput("\t");
-    assert.match(live.view.render(80).join("\n"), /t view:preview/);
+    assert.match(live.view.render(80).join("\n"), /t 视图:预览/);
     live.view.handleInput("t"); // Compact: one call line, thinking fully hidden.
     content = live.view.render(80).join("\n");
     assert.match(content, /\$ build \(timeout 30s\)/);
     assert.doesNotMatch(content, /echo done|thought 0/);
-    assert.match(content, /Thinking hidden/);
-    assert.match(content, /t view:compact/);
+    assert.match(content, /思考已隐藏/);
+    assert.match(content, /t 视图:紧凑/);
     live.view.handleInput("t"); // Full: every command and thinking row.
     content = live.view.render(80).join("\n");
     assert.match(content, /final step/);
     assert.match(content, /thought 3/);
-    assert.match(content, /t view:full/);
+    assert.match(content, /t 视图:完整/);
     live.view.handleInput("t"); // Cycle wraps back to preview.
     content = live.view.render(80).join("\n");
     assert.doesNotMatch(content, /final step|thought 3/);
-    assert.match(content, /t view:preview/);
+    assert.match(content, /t 视图:预览/);
   } finally {
     live.view.dispose();
   }
@@ -810,9 +810,9 @@ test("输入模式保留普通控制字母，投递切换先于 Input 且不提�
     live.view.handleInput("Tpxsf 草稿");
     assert.deepEqual(live.controls, []);
     live.view.handleInput("\x14");
-    assert.match(live.view.render(120).at(-1)!, /FollowUp > Tpxsf 草稿/);
+    assert.match(live.view.render(120).at(-1)!, /追加 > Tpxsf 草稿/);
     live.view.handleInput("\x1b\r");
-    assert.match(live.view.render(120).at(-1)!, /Steer > Tpxsf 草稿/);
+    assert.match(live.view.render(120).at(-1)!, /引导 > Tpxsf 草稿/);
     live.view.handleInput("\x1b[116;5u");
     assert.deepEqual(live.steers, []);
     live.view.handleInput("\r");
@@ -822,9 +822,9 @@ test("输入模式保留普通控制字母，投递切换先于 Input 且不提�
     live.view.handleInput("\t");
     live.view.handleInput("f");
     live.view.handleInput("\x14");
-    assert.match(live.view.render(120).at(-1)!, /Steer >/);
+    assert.match(live.view.render(120).at(-1)!, /引导 >/);
     live.view.handleInput("\x1b\r");
-    assert.match(live.view.render(120).at(-1)!, /FollowUp >/);
+    assert.match(live.view.render(120).at(-1)!, /追加 >/);
     assert.equal(live.steers.length, 1);
   } finally { live.view.dispose(); }
 });
@@ -1030,7 +1030,7 @@ test("retry ignores old callbacks and close cleans up late async attachment", as
   );
   pending[0]!.reject(new Error("attachment failed"));
   await tick();
-  assert.match(view.render(100).join("\n"), /Attachment error: attachment failed/);
+  assert.match(view.render(100).join("\n"), /连接失败： attachment failed/);
   view.handleInput("\x12"); // Ctrl+R retries without leaving the input.
   pending[1]!.resolve({
     snapshot: snapshot({ messages: [message("retried current")] }),

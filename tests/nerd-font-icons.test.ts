@@ -129,9 +129,10 @@ test("badges and full widgets gate icons, preserve names, reject unsafe saved gl
 test("RPC widget, browser tree, and live header respect the same labs toggle", async () => {
   let widget: unknown;
   const ctx = { hasUI: true, mode: "rpc", ui: { theme, setWidget: (_key: string, value: unknown) => { widget = value; } } } as unknown as ExtensionContext;
-  updateWidget(ctx, [thread], "full", true);
+  // 上游默认风格回归；jielumoon 风格的图标覆盖见 jl-widget.test.ts。
+  updateWidget(ctx, [thread], "full", true, false, "circle", { widgetStyle: "default" });
   assert.match((widget as string[]).join("\n"), new RegExp(icon));
-  updateWidget(ctx, [thread], "full", false);
+  updateWidget(ctx, [thread], "full", false, false, "circle", { widgetStyle: "default" });
   assert.ok(!(widget as string[]).join("\n").includes(icon));
   for (const enabled of [false, true]) {
     const dialog = new StatusDialog(host, theme, service, () => {}, undefined, undefined, undefined, enabled);

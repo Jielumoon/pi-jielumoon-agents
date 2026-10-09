@@ -32,11 +32,14 @@ import {
   renderThreads,
   sanitizeText,
   showThreads,
-  updateWidget,
+  updateWidget as updateWidgetWithStyle,
   type ThreadController,
 } from "../src/ui/ui.ts";
 
 const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
+
+const updateWidget: typeof updateWidgetWithStyle = (ctx, threads, mode, icons, ended, loader) =>
+  updateWidgetWithStyle(ctx, threads, mode, icons, ended, loader, { widgetStyle: "default" });
 
 function thread(path: string, overrides: Partial<ThreadView> = {}): ThreadView {
   return {
@@ -272,6 +275,7 @@ test("widget resolves the theme at render time", () => {
             `${current}<bg:${colorToRgb(style.bg!).r}>${text}</bg>`,
         };
       },
+      setStatus() {},
       setWidget: (_key: string, value: unknown) => {
         content = value;
       },
@@ -319,6 +323,7 @@ test("widget timer rerenders live elapsed and does not run when settled or headl
       hasUI: true,
       ui: {
         theme: darkTheme,
+        setStatus() {},
         setWidget: (_key: string, factory: unknown) => {
           component?.dispose();
           component = typeof factory === "function" ? (factory(tui) as WidgetComponent) : undefined;
@@ -411,7 +416,7 @@ test("Actions 停止确认提示接管后代，确认期间完成则保留结果
   const held = thread("/root/a/held", { state: "paused", takeover: true });
   let stops = 0;
   const notices: string[] = [];
-  const choices = ["Stop", "Back"];
+  const choices = ["停止", "返回"];
   const controller = {
     list: () => [view, held], get: () => structuredClone(view),
     stop: async () => { stops++; return view; },
@@ -436,10 +441,10 @@ test("thread dialogs exclude root, discard viewer edits, and resume through stee
   const views = [thread("/root"), thread("/worker", { state: "completed" })];
   const calls: string[] = [];
   const choices = [
-    "/worker [completed] Working",
-    "View transcript",
-    "Send input / resume",
-    "Back",
+    "/worker [已完成] Working",
+    "查看会话记录",
+    "发送输入／恢复",
+    "返回",
     undefined,
   ];
   const controller: ThreadController = {
@@ -467,7 +472,7 @@ test("thread dialogs exclude root, discard viewer edits, and resume through stee
         return choices.shift();
       },
       editor: async (title: string, text: string) => {
-        if (title.includes("READ ONLY")) {
+        if (title.includes("只读")) {
           assert.equal(text, "original transcript");
           return "ignored changes";
         }

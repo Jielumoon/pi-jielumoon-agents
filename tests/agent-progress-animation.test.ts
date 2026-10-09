@@ -8,7 +8,7 @@ import {
   renderAgentSummary,
   renderAgentTree,
   renderThreads,
-  updateWidget,
+  updateWidget as updateWidgetWithStyle,
 } from "../src/ui/ui.ts";
 import { AGENT_LOADERS } from "../src/ui/agent-loader.ts";
 import { StatusDialog } from "../src/ui/status-ui.ts";
@@ -21,6 +21,8 @@ import type {
 } from "../src/types.ts";
 
 const roleIcon = "\uf121";
+const updateWidget: typeof updateWidgetWithStyle = (ctx, threads, mode, icons, ended, loader) =>
+  updateWidgetWithStyle(ctx, threads, mode, icons, ended, loader, { widgetStyle: "default" });
 const theme = {
   fg: (_color: string, text: string) => text,
   colors: { accent: { kind: "rgb", r: 94, g: 172, b: 211 } },
@@ -138,6 +140,7 @@ test("full and minimal widgets repaint at animation cadence, dispose timers, and
     mode: "tui",
     ui: {
       theme,
+      setStatus() {},
       setWidget(_key: string, value: unknown) {
         component?.dispose();
         content = value;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
@@ -67,10 +67,11 @@ async function fixture(
   const oldDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = cwd;
   markImportOffered(cwd);
-  if (options.widgetMode || options.nerdFontIcons || options.loaderStyle) saveManagerSettings({
+  saveManagerSettings({
     cwd, agentDir: cwd, includeProject: false, scope: "user",
     settings: {
       ...DEFAULT_MANAGER_SETTINGS,
+      widgetStyle: "default",
       widgetMode: options.widgetMode ?? DEFAULT_MANAGER_SETTINGS.widgetMode,
       nerdFontIcons: options.nerdFontIcons ?? DEFAULT_MANAGER_SETTINGS.nerdFontIcons,
       loaderStyle: options.loaderStyle ?? DEFAULT_MANAGER_SETTINGS.loaderStyle,
@@ -466,6 +467,8 @@ test("Right collapses for this session only, preserves Left entry and never save
     const configuredMode = () => loadManagerSettings({
       cwd: ctx.cwd, agentDir: ctx.cwd, includeProject: false,
     }).settings.widgetMode;
+    // fixture 已写入显式 widgetStyle=default；“不保存偏好”即文件内容保持不变。
+    const savedSettings = readFileSync(settingsFile, "utf8");
     const main = editor()!;
     assert.ok(widget().length > 1);
     main.handleInput("\x1b[C");
@@ -473,7 +476,7 @@ test("Right collapses for this session only, preserves Left entry and never save
     assert.equal(widget().length, 1);
     assert.match(widget()[0]!, /1 running.*1 paused/);
     assert.equal(configuredMode(), "full");
-    assert.equal(existsSync(settingsFile), false);
+    assert.equal(readFileSync(settingsFile, "utf8"), savedSettings);
 
     main.handleInput("\x1b[D");
     await settle();
@@ -494,7 +497,7 @@ test("Right collapses for this session only, preserves Left entry and never save
     await hooks.get("session_start")!({ reason: "resume" }, ctx);
     assert.ok(widget().length > 1, "replacing the session restores the configured full mode");
     assert.equal(configuredMode(), "full");
-    assert.equal(existsSync(settingsFile), false);
+    assert.equal(readFileSync(settingsFile, "utf8"), savedSettings);
   }, { threads });
 });
 
