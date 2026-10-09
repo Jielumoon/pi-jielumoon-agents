@@ -35,10 +35,14 @@ export const MODEL_SELECTION_MODES = [
 ] as const;
 export type ModelSelectionMode = (typeof MODEL_SELECTION_MODES)[number];
 
+export const WIDGET_STYLES = ["default", "jielumoon"] as const;
+export type WidgetStyle = (typeof WIDGET_STYLES)[number];
+
 export interface ManagerSettings {
   subagentMode: SubagentMode;
   toolFiltering: ToolFilteringMode;
   widgetMode: WidgetMode;
+  widgetStyle: WidgetStyle;
   costDisplay: CostDisplayMode;
   nerdFontIcons: boolean;
   loaderStyle: LoaderStyle;
@@ -57,6 +61,7 @@ export const DEFAULT_MANAGER_SETTINGS: ManagerSettings = {
   subagentMode: "opportunistic",
   toolFiltering: "allowed",
   widgetMode: "full",
+  widgetStyle: "jielumoon",
   costDisplay: "pi-footer-status",
   nerdFontIcons: false,
   loaderStyle: "circle",
@@ -64,7 +69,7 @@ export const DEFAULT_MANAGER_SETTINGS: ManagerSettings = {
 };
 
 const KEYS = [
-  "maxLevels", "maxConcurrent", "maxThreads", "modelSelection", "subagentMode", "toolFiltering", "widgetMode", "costDisplay", "nerdFontIcons", "loaderStyle", "finalRecap",
+  "maxLevels", "maxConcurrent", "maxThreads", "modelSelection", "subagentMode", "toolFiltering", "widgetMode", "widgetStyle", "costDisplay", "nerdFontIcons", "loaderStyle", "finalRecap",
 ] as const;
 const MAX_LEVELS = 32;
 
@@ -105,6 +110,7 @@ function requirement(key: (typeof KEYS)[number]): string {
   if (key === "nerdFontIcons" || key === "finalRecap") return `${key} must be a boolean`;
   if (key === "subagentMode") return "subagentMode must be off, opportunistic or orchestration";
   if (key === "widgetMode") return "widgetMode must be full or minimal";
+  if (key === "widgetStyle") return "widgetStyle must be default or jielumoon";
   if (key === "costDisplay") return "costDisplay must be pi-footer-event, pi-footer-status or pi-status";
   if (key === "loaderStyle") return "loaderStyle must be circle, braille or hourglass";
   if (key === "toolFiltering") return "toolFiltering must be allowed, all-except-blocked or all";
@@ -158,6 +164,11 @@ function parseSettings(content: string): Partial<ManagerSettings> {
     if (key === "widgetMode") {
       if (!WIDGET_MODES.includes(value as WidgetMode)) throw new Error(requirement(key));
       layer.widgetMode = value as WidgetMode;
+      continue;
+    }
+    if (key === "widgetStyle") {
+      if (!WIDGET_STYLES.includes(value as WidgetStyle)) throw new Error(requirement(key));
+      layer.widgetStyle = value as WidgetStyle;
       continue;
     }
     if (key === "costDisplay") {

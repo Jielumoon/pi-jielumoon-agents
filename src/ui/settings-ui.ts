@@ -19,6 +19,7 @@ import {
   type SubagentMode,
   type ToolFilteringMode,
   type WidgetMode,
+  type WidgetStyle,
 } from "../prefs/settings.ts";
 import { editAgentTypes } from "./ui.ts";
 import type { ToolEditorOptions } from "./tool-picker.ts";
@@ -33,6 +34,11 @@ const LOADER_OPTIONS = LOADER_STYLES.map((id) => {
     help: `Each row: all starting/running frames · completed, paused, failed, stopped.\nStarting/running: ${loader.frames.join(" ")}\nCompleted: ${loader.states.completed} · Paused: ${loader.states.paused}\nFailed: ${loader.states.failed} · Stopped: ${loader.states.stopped}\nRequires [labs] Nerd Font icons On. The loader appears before the unchanged role icon.`,
   };
 });
+
+const WIDGET_STYLE_OPTIONS = [
+  { id: "jielumoon", label: "Jielumoon", help: "中文状态、响应式分组及分页选择。" },
+  { id: "default", label: "Default", help: "上游原始线程树样式。" },
+] as const;
 
 const FIELDS = [
   {
@@ -227,6 +233,12 @@ async function configureAgentsDialog(
           help: WIDGET_MODE_HELP,
         },
         {
+          id: "widgetStyle",
+          label: "组件风格",
+          value: WIDGET_STYLE_OPTIONS.find((style) => style.id === draft.widgetStyle)!.label,
+          help: "Jielumoon：中文响应式分组。Default：上游线程树。",
+        },
+        {
           id: "costDisplay",
           label: "[labs] Cost display",
           value: COST_DISPLAY_OPTIONS.find((mode) => mode.id === draft.costDisplay)!.label,
@@ -325,6 +337,11 @@ async function configureAgentsDialog(
         });
         if (MODEL_SELECTION_OPTIONS.some((option) => option.id === mode))
           draft.modelSelection = mode as ModelSelectionMode;
+      } else if (action === "widgetStyle") {
+        const style = await dialogMenu(ctx, "组件风格", [...WIDGET_STYLE_OPTIONS], {
+          selectedId: draft.widgetStyle,
+        });
+        if (style !== undefined) draft.widgetStyle = style as WidgetStyle;
       } else if (action === "widgetMode") {
         const mode = await dialogMenu(ctx, "Status Widget", [...WIDGET_MODE_OPTIONS], {
           selectedId: draft.widgetMode,

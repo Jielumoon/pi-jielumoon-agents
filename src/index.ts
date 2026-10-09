@@ -17,7 +17,7 @@ import { createDriverFactory } from "./orch/runtime.ts";
 import { createInheritedToolSource } from "./orch/inherited-tools.ts";
 import { subagentPrompt } from "./orch/prompt.ts";
 import { agentTools } from "./orch/tools.ts";
-import { editAgentTypes, updateWidget } from "./ui/ui.ts";
+import { editAgentTypes, publishThreadStatus, updateWidget } from "./ui/ui.ts";
 import { canOpenDialog, dialogMenu, dialogText } from "./ui/dialog.ts";
 import type { SavedThread, ThreadEvent, ThreadView } from "./types.ts";
 import { COST_ENTRY, CostLedger } from "./orch/cost-ledger.ts";
@@ -486,7 +486,10 @@ export default function piSubagent(pi: ExtensionAPI): void {
   };
   const refreshWidget = (ctx: ExtensionContext) => {
     if (limits.subagentMode === "off") {
-      if (ctx.hasUI) ctx.ui.setWidget("pi-subagent", undefined);
+      if (ctx.hasUI) {
+        ctx.ui.setWidget("pi-subagent", undefined);
+        publishThreadStatus(ctx, undefined);
+      }
     } else
       updateWidget(
         ctx,
@@ -495,6 +498,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
         limits.nerdFontIcons,
         rootTurnEnded,
         limits.loaderStyle,
+        limits,
       );
   };
   pi.on("agent_start", async (_event, ctx) => {
@@ -646,7 +650,10 @@ export default function piSubagent(pi: ExtensionAPI): void {
     await manager?.shutdown();
     costFooter.clear();
     persist();
-    if (context?.hasUI) context.ui.setWidget("pi-subagent", undefined);
+    if (context?.hasUI) {
+      context.ui.setWidget("pi-subagent", undefined);
+      publishThreadStatus(context, undefined);
+    }
     manager = undefined;
     context = undefined;
   });

@@ -36,15 +36,16 @@ import {
   threadMetrics,
 } from "./ui.ts";
 import { LiveAgentView, fillViewport, type AgentViewportState } from "./live-agent-view.ts";
+import { threadState } from "./jl/renderers.ts";
 
 export { buildStatusTree, type StatusRow };
 
 const ROOT = "/root";
 const INACTIVE_STATES = new Set(["paused", "stopped", "failed", "completed"]);
-const TITLE = "Agents status";
-const TREE_TITLE = "Agents tree";
+const TITLE = "子代理状态";
+const TREE_TITLE = "子代理线程树";
 const FOOTER =
-  "Esc close · ↑↓ select · ←→ fold · PgUp/PgDn · Enter inspect · r refresh · Ctrl+C stop all";
+  "Esc 关闭 · ↑↓ 选择 · ←→ 折叠 · PgUp/PgDn 翻页 · Enter 查看 · r 刷新 · Ctrl+C 全部停止";
 
 function agentCount(threads: readonly { path?: string }[]): number {
   const paths = new Set<string>();
@@ -75,9 +76,9 @@ function firstChild(rows: StatusRow[], index: number): StatusRow | undefined {
 function label(row: StatusRow): string {
   if (!row.thread)
     return row.path === ROOT
-      ? `${dialogText(row.path)}  main  running  main`
-      : `${dialogText(row.path)}  missing parent`;
-  return [row.path, row.thread.type, row.thread.state, row.thread.status]
+      ? `${dialogText(row.path)}  主线程  运行中`
+      : `${dialogText(row.path)}  父线程缺失`;
+  return [row.path, row.thread.type, threadState(row.thread).text, row.thread.status]
     .map((part) => dialogText(part))
     .join("  ");
 }
@@ -294,7 +295,7 @@ export class StatusDialog {
         );
     const identity = [
       thread.path,
-      `${thread.model ?? "model pending"}${thread.thinkingLevel ? `:${thread.thinkingLevel}` : ""}`,
+      `${thread.model ?? "模型待定"}${thread.thinkingLevel ? `:${thread.thinkingLevel}` : ""}`,
     ]
       .map((part) => dialogText(part))
       .join("  ");
@@ -302,7 +303,7 @@ export class StatusDialog {
       selected ? this.theme.fg("accent", head) : head,
       badge,
       this.theme.fg(inactive ? base : selected ? "accent" : "text", `  ${identity}  `),
-      this.theme.fg(inactive ? hint : "muted", dialogText(thread.state)),
+      this.theme.fg(inactive ? hint : "muted", threadState(thread).text),
     ].join("");
     // Continue the tree's vertical guides without repeating the branch or selection marker.
     const stem = row.prefix.replace("├─ ", "│  ").replace("└─ ", "   ");
@@ -327,11 +328,11 @@ export class StatusDialog {
   private detail(row: StatusRow | undefined): string[] {
     if (!row?.thread) {
       return [
-        ` ${row?.path === ROOT ? (agentCount(this.service.list()) ? "Main Pi session" : "Main Pi session — No agents yet") : "Missing parent"}`,
+        ` ${row?.path === ROOT ? (agentCount(this.service.list()) ? "Pi 主对话" : "Pi 主对话 — 暂无子代理") : "父线程缺失"}`,
         "",
       ];
     }
-    return [` task ${dialogText(row.thread.task)}`, ` ${threadMetrics(row.thread)}`];
+    return [` 任务 ${dialogText(row.thread.task)}`, ` ${threadMetrics(row.thread)}`];
   }
 
   render(width: number): string[] {
@@ -361,14 +362,14 @@ export class StatusDialog {
       height,
       this.heading(rows, start, treeCount),
       body,
-      this.navigation ? "Esc main · ↑↓ select · ←→ fold · a attach · i Actions · Ctrl+C stop all" : FOOTER,
+      this.navigation ? "Esc 主对话 · ↑↓ 选择 · ←→ 折叠 · a 实时查看 · i 操作 · Ctrl+C 全部停止" : FOOTER,
     );
   }
 
   private heading(rows: StatusRow[], start: number, treeCount: number): string {
     if (this.title !== TREE_TITLE) return this.title;
     const agents = agentCount(this.service.list());
-    const noun = agents === 1 ? "agent" : "agents";
+    const noun = "个子代理";
     const total = rows.length;
     const shown = Math.max(0, Math.min(treeCount, total - start));
     if (shown <= 0) return `${TREE_TITLE}  ${agents} ${noun}`;

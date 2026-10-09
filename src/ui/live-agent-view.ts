@@ -16,6 +16,7 @@ import { isDescendant } from "../orch/paths.ts";
 import { dialogText, type DialogHost } from "./dialog.ts";
 import { AGENT_PROGRESS_INTERVAL, agentProgressIcon, agentTypeLabel } from "./ui.ts";
 import type { LoaderStyle } from "../prefs/settings.ts";
+import { threadState } from "./jl/renderers.ts";
 
 type ThemeBg = Parameters<Theme["bg"]>[0];
 
@@ -124,19 +125,19 @@ export class LiveAgentView {
     this.sending = true;
     this.steerFailed = false;
     const mode = this.deliveryMode;
-    const label = mode === "followUp" ? "Follow-up" : "Steering";
-    this.steerStatus = `Sending ${mode === "followUp" ? "follow-up" : "steering"}…`;
+    const label = mode === "followUp" ? "追加消息" : "引导消息";
+    this.steerStatus = `正在发送${label}…`;
     this.host.requestRender();
     try {
       // Same root-scoped service as the Actions menu: queues a running turn or resumes a settled one.
       await this.service.steer(this.path, message, undefined, mode);
       if (this.disposed) return;
       if (this.input.getValue() === message) this.input.setValue("");
-      this.steerStatus = `${label} sent`;
+      this.steerStatus = `${label}已发送`;
     } catch (error) {
       if (this.disposed) return;
       this.steerFailed = true;
-      this.steerStatus = `${label} failed: ${error instanceof Error ? error.message : String(error)}`;
+      this.steerStatus = `${label}发送失败： ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       this.sending = false;
       if (!this.disposed) this.host.requestRender();
@@ -265,7 +266,7 @@ export class LiveAgentView {
     this.scheduleRender();
     try {
       if (!this.service.observeTranscript)
-        throw new Error("Live observation is unavailable for this service.");
+        throw new Error("此服务不支持实时查看。");
       let latest: TranscriptSnapshot | undefined;
       const observation = await this.service.observeTranscript(this.path, (snapshot) => {
         latest = snapshot;
@@ -475,7 +476,7 @@ export class LiveAgentView {
           : block?.type === "text"
             ? String(block.text ?? "")
             : block?.type === "image"
-              ? "[Image — text-only observer]"
+              ? "[图片 — 当前仅显示文字]"
               : json(value);
       // Avoid wrapping megabytes of tool output just to display its first three rows.
       const safe = text(valueText);
@@ -510,12 +511,12 @@ export class LiveAgentView {
     const block = object(value);
     if (!block) return this.wrap(json(value), width);
     if (block.type === "text") return this.markdown(String(block.text ?? ""), width);
-    if (block.type === "image") return ["[Image — text-only observer]"];
+    if (block.type === "image") return ["[图片 — 当前仅显示文字]"];
     if (block.type === "thinking") {
       if (this.detail === "compact")
-        return [this.theme.fg("dim", "[Thinking hidden · t cycles view]")];
+        return [this.theme.fg("dim", "[思考已隐藏 · t 切换视图]")];
       // Thinking is model-authored Markdown; preview truncates the rendered lines, not the source.
-      const rendered = this.markdown(String(block.thinking ?? "[redacted thinking]"), width, true);
+      const rendered = this.markdown(String(block.thinking ?? "[思考内容已隐藏]"), width, true);
       if (this.detail === "full" || rendered.length <= 3) return rendered;
       return [...rendered.slice(0, 3), this.theme.fg("dim", "...")];
     }
@@ -528,8 +529,8 @@ export class LiveAgentView {
     const data = message as unknown as Record<string, unknown>;
     const label =
       message.role === "toolResult"
-        ? `Tool result: ${String(data.toolName)}${data.isError ? " — error" : ""}`
-        : message.role;
+        ? `工具结果： ${String(data.toolName)}${data.isError ? " — 错误" : ""}`
+        : message.role === "user" ? "用户" : message.role === "assistant" ? "助手" : message.role;
     const collapsed = !["user", "assistant", "custom"].includes(message.role);
     const content = data.content ?? data.summary ?? data.output ?? data;
     const inner = Math.max(1, width - 2);
@@ -673,24 +674,24 @@ export class LiveAgentView {
     const header = this.theme.fg(
       "accent",
       dialogText(
-        `${this.path} · ${agentTypeLabel(thread?.type ?? "agent", thread?.icon, this.nerdFontIcons, thread ? agentProgressIcon(thread, this.nerdFontIcons, Date.now(), true, this.loaderStyle) : undefined)} · ${thread?.state ?? "attaching"} · ${this.takeover ? "接管中" : "观察中"}`,
+        `${this.path} · ${agentTypeLabel(thread?.type ?? "子代理", thread?.icon, this.nerdFontIcons, thread ? agentProgressIcon(thread, this.nerdFontIcons, Date.now(), true, this.loaderStyle) : undefined)} · ${thread ? threadState(thread).text : "正在连接"} · ${this.takeover ? "接管中" : "观察中"}`,
       ),
     );
     const body: string[] = [];
     if (this.error)
       body.push(
-        ` ${this.theme.fg("error", dialogText(`Attachment error: ${this.error}`))}`,
-        " Ctrl+R Retry · Esc Back · Ctrl+Q Back to main",
+        ` ${this.theme.fg("error", dialogText(`连接失败： ${this.error}`))}`,
+        " Ctrl+R 重试 · Esc 返回 · Ctrl+Q 主对话",
       );
     if (!snapshot) {
-      if (!this.error) body.push(" Attaching to retained live session…");
+      if (!this.error) body.push(" 正在连接保留的实时会话…");
     } else {
       if (snapshot.inheritedCount)
         body.push(
           " " +
             this.theme.fg(
               "dim",
-              `${snapshot.inheritedCount} inherited messages ${this.viewport.showInherited ? "shown" : "collapsed"} · c toggle`,
+              `${snapshot.inheritedCount} 条继承消息${this.viewport.showInherited ? "已显示" : "已折叠"} · c 切换`,
             ),
         );
       const start = this.viewport.showInherited ? 0 : snapshot.inheritedCount;
@@ -698,7 +699,7 @@ export class LiveAgentView {
         body.push(...this.message(message, columns));
       if (snapshot.assistant)
         body.push(
-          ` ${this.theme.fg("warning", "Assistant streaming…")}`,
+          ` ${this.theme.fg("warning", "助手正在输出…")}`,
           ...this.message(snapshot.assistant, columns),
         );
       const committedResults = new Set(
@@ -712,7 +713,7 @@ export class LiveAgentView {
         call[0] = `${call[0]} ${this.theme.fg(
           tool.isError ? "error" : "warning",
           dialogText(
-            `— ${tool.state}${tool.isError ? " (error)" : ""}${tool.parentToolCallId ? " (nested)" : ""}`,
+            `— ${tool.state === "running" ? "运行中" : "已完成"}${tool.isError ? "（错误）" : ""}${tool.parentToolCallId ? "（嵌套）" : ""}`,
           ),
         )}`;
         body.push(...this.band(call, "toolSuccessBg", columns));
@@ -729,8 +730,8 @@ export class LiveAgentView {
       if (!body.length)
         body.push(
           thread?.state === "starting"
-            ? " Starting — waiting for transcript attachment…"
-            : " No retained messages yet.",
+            ? " 正在启动 — 等待连接会话记录…"
+            : " 暂无保留消息。",
         );
     }
     this.content = body;
@@ -752,9 +753,9 @@ export class LiveAgentView {
     const footer = this.stopConfirmation
       ? "Enter/y 确认 · Esc/n 取消 · Ctrl+C/Ctrl+Q 先取消"
       : this.error
-      ? "Ctrl+R Retry · Tab input/transcript · Esc tree · Ctrl+Q main"
-      : `${this.editing ? `Enter ${this.deliveryMode} · Alt+Enter/Ctrl+T 切换 · Tab browse` : `T ${this.takeover ? "退出接管" : "接管"} · p 暂停 · x/Ctrl+X 中断 · s 停止 · f ${this.deliveryMode} · t view:${this.detail} · Tab 输入 · c context · l follow`} · Esc tree · Ctrl+Q main · ↑↓/PgUp/PgDn scroll · ${this.viewport.follow ? "following" : "scrolled"}`;
-    const prompt = this.deliveryMode === "followUp" ? "FollowUp > " : "Steer > ";
+      ? "Ctrl+R 重试 · Tab 输入／记录 · Esc 线程树 · Ctrl+Q 主对话"
+      : `${this.editing ? `Enter ${this.deliveryMode === "followUp" ? "追加" : "引导"} · Alt+Enter/Ctrl+T 切换 · Tab 浏览` : `T ${this.takeover ? "退出接管" : "接管"} · p 暂停 · x/Ctrl+X 中断 · s 停止 · f ${this.deliveryMode === "followUp" ? "追加" : "引导"} · t 视图:${this.detail === "full" ? "完整" : this.detail === "preview" ? "预览" : "紧凑"} · Tab 输入 · c 上下文 · l 跟随`} · Esc 线程树 · Ctrl+Q 主对话 · ↑↓/PgUp/PgDn 滚动 · ${this.viewport.follow ? "跟随中" : "已滚动"}`;
+    const prompt = this.deliveryMode === "followUp" ? "追加 > " : "引导 > ";
     const input = this.stopConfirmation
       ? " 停止确认中，输入草稿已保留"
       : ` ${prompt}${this.input.render(Math.max(0, inner - visibleWidth(prompt)))[0]!}`;
@@ -763,10 +764,10 @@ export class LiveAgentView {
       dialogText(
         this.steerStatus ??
           (this.error
-            ? `Attachment error: ${this.error}`
+            ? `连接失败： ${this.error}`
             : thread
               ? `${thread.task} · ${thread.status}`
-              : "Live transcript · Enter to steer"),
+              : "实时记录 · Enter 发送引导"),
       ),
     );
     // Chrome rows share the transcript's one-column side padding; `visible` is already padded.

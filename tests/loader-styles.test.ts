@@ -240,11 +240,11 @@ test("all surfaces show chosen loader before role icon and selected state in eve
           },
         },
       } as unknown as ExtensionContext;
-      updateWidget(ctx, [agent], "full", true, false, loaderStyle);
+      updateWidget(ctx, [agent], "full", true, false, loaderStyle, { widgetStyle: "default" });
       assert.ok(plain(widget).includes(label), `RPC: ${loaderStyle} ${state}`);
       const first = plain(widget);
       t.mock.timers.tick(AGENT_PROGRESS_INTERVAL);
-      updateWidget(ctx, [agent], "full", true, false, loaderStyle);
+      updateWidget(ctx, [agent], "full", true, false, loaderStyle, { widgetStyle: "default" });
       assert.equal(plain(widget), first, "RPC snapshot ignores animation time");
       t.mock.timers.setTime(0);
     }

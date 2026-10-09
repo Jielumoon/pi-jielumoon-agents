@@ -70,7 +70,7 @@ const settings = (
   widgetMode: WidgetMode = "full",
   nerdFontIcons = false,
   finalRecap = false,
-) => ({ maxLevels, maxConcurrent, maxThreads, modelSelection, subagentMode, toolFiltering, widgetMode, costDisplay: "pi-footer-status", nerdFontIcons, loaderStyle: "circle", finalRecap });
+) => ({ maxLevels, maxConcurrent, maxThreads, modelSelection, subagentMode, toolFiltering, widgetMode, widgetStyle: "jielumoon", costDisplay: "pi-footer-status", nerdFontIcons, loaderStyle: "circle", finalRecap });
 
 const escape = (path: string) => new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 
@@ -131,6 +131,7 @@ test("missing files return a fresh copy of defaults without diagnostics", (t) =>
       subagentMode: "opportunistic",
       toolFiltering: "allowed",
       widgetMode: "full",
+      widgetStyle: "jielumoon",
       costDisplay: "pi-footer-status",
       nerdFontIcons: false,
       loaderStyle: "circle",
@@ -371,6 +372,7 @@ test("save writes canonical 0600 files, creates owned directories, and reloads w
 
   const reordered = {
     widgetMode: "full",
+    widgetStyle: "jielumoon",
       costDisplay: "pi-footer-status",
     nerdFontIcons: false,
     loaderStyle: "circle",
@@ -582,6 +584,22 @@ test("legacy settings without widgetMode keep full mode; invalid mode ignores it
   assert.equal(result.diagnostics.length, 1);
   assert.match(result.diagnostics[0], escape(f.projectFile));
   assert.match(result.diagnostics[0], /widgetMode must be full or minimal/);
+});
+
+test("组件风格默认 jielumoon，分层保存和无效值校验", (t) => {
+  const f = fixture(t);
+  assert.equal(load(f).settings.widgetStyle, "jielumoon");
+  save(f, "user", { ...DEFAULTS, widgetStyle: "default" });
+  save(f, "project", { ...DEFAULTS, widgetStyle: "jielumoon" });
+  assert.equal(load(f).settings.widgetStyle, "jielumoon");
+  assert.equal(load(f, false).settings.widgetStyle, "default");
+  writeJson(f.projectFile, { widgetStyle: "other", maxLevels: 2 });
+  const invalid = load(f);
+  assert.equal(invalid.settings.widgetStyle, "default");
+  assert.equal(invalid.settings.maxLevels, DEFAULTS.maxLevels);
+  assert.match(invalid.diagnostics[0]!, /widgetStyle must be default or jielumoon/);
+  assert.throws(() => save(f, "user", { ...DEFAULTS, widgetStyle: "other" }),
+    /widgetStyle must be default or jielumoon/);
 });
 
 test("Final Recap defaults off, layers by key, and saves in both scopes", (t) => {

@@ -40,7 +40,9 @@ import {
   withDialogSession,
 } from "./dialog.ts";
 import { getModelPreferences } from "../prefs/models.ts";
-import type { LoaderStyle, WidgetMode } from "../prefs/settings.ts";
+import type { LoaderStyle, WidgetMode, WidgetStyle } from "../prefs/settings.ts";
+import { formatThreadStatus, renderThreadWidget, threadState } from "./jl/renderers.ts";
+import { pagedSelect } from "./jl/paged-select.ts";
 import { AGENT_PROGRESS_INTERVAL, agentProgressIcon, isAgentLoaderGlyph } from "./agent-loader.ts";
 export { AGENT_PROGRESS_INTERVAL, agentProgressIcon } from "./agent-loader.ts";
 import { buildStatusTree, lastStarted, type StatusRow } from "./thread-tree.ts";
@@ -428,6 +430,40 @@ export function renderAgentSummary(
   return [fitLine(left, right, Math.max(0, width))];
 }
 
+export interface WidgetLimits {
+  widgetStyle: WidgetStyle;
+}
+
+export const THREAD_STATUS_KEY = "jielumoon-agents";
+
+// UI 上下文发布过独立状态行才需要清理：default 风格不发任何 setStatus，保持与上游一致。
+const publishedThreadStatus = new WeakSet<object>();
+
+/** 发布/清理 jielumoon 状态行；value 为 undefined 时只清理本扩展发布过的上下文。 */
+export function publishThreadStatus(ctx: ExtensionContext, value: string | undefined): void {
+  if (!ctx.hasUI) return;
+  const ui = ctx.ui as object;
+  if (value === undefined && !publishedThreadStatus.has(ui)) return;
+  ctx.ui.setStatus(THREAD_STATUS_KEY, value);
+  if (value === undefined) publishedThreadStatus.delete(ui);
+  else publishedThreadStatus.add(ui);
+}
+
+/**
+ * 状态行在事件管线里同步计算：Pi 的全局主题在 initTheme() 之前访问会抛错，
+ * 这里不能让它中断 onEvent（否则费用汇总和 delivery 会被跳过）。RPC 的状态行只发纯文本。
+ */
+function statusTheme(ctx: ExtensionContext): Pick<Theme, "fg"> | undefined {
+  if (ctx.mode === "rpc") return undefined;
+  try {
+    const theme = ctx.ui.theme;
+    theme.fg("dim", "");
+    return theme;
+  } catch {
+    return undefined;
+  }
+}
+
 export function updateWidget(
   ctx: ExtensionContext,
   threads: ThreadView[],
@@ -435,15 +471,21 @@ export function updateWidget(
   nerdFontIcons = false,
   rootTurnEnded = false,
   loaderStyle: LoaderStyle = "circle",
+  limits: WidgetLimits = { widgetStyle: "jielumoon" },
 ): void {
   if (!ctx.hasUI) return;
+  const jielumoon = limits.widgetStyle === "jielumoon";
+  publishThreadStatus(ctx, jielumoon ? formatThreadStatus(threads, statusTheme(ctx)) : undefined);
   if (!threads.some((thread) => thread.path !== "/root")) {
     ctx.ui.setWidget("pi-subagent", undefined, AGENT_WIDGET_PLACEMENT);
     return;
   }
   // Retain the tree while either the main turn or any subagent is still active.
   const settled = rootTurnEnded && !threads.some(isLive);
-  const render = mode === "minimal" || settled ? renderAgentSummary : renderAgentTree;
+  const minimal = mode === "minimal" || settled;
+  const render: typeof renderAgentTree = jielumoon
+    ? (views, width, theme, options) => renderThreadWidget(views, width, theme, { ...options, minimal })
+    : minimal ? renderAgentSummary : renderAgentTree;
   // RPC hosts accept string widgets only; a component factory is ignored.
   if (ctx.mode === "rpc") {
     ctx.ui.setWidget(
@@ -466,7 +508,7 @@ export function updateWidget(
       if (snapshot.some(isLive) && (mode === "full" || nerdFontIcons)) {
         timer = setInterval(
           () => tui.requestRender(),
-          nerdFontIcons ? AGENT_PROGRESS_INTERVAL : 1000,
+          jielumoon || nerdFontIcons ? AGENT_PROGRESS_INTERVAL : 1000,
         );
         timer.unref();
       }
@@ -500,49 +542,49 @@ export async function showThreads(
       if (!selectedPath) {
         const threads = controller.list().filter((thread) => thread.path !== "/root");
         if (!threads.length) {
-          ctx.ui.notify("No subagent threads.", "info");
+          ctx.ui.notify("暂无子代理线程。", "info");
           return;
         }
         const labels = threads.map(
           (thread) =>
-            `${sanitizeText(thread.path)} [${sanitizeText(thread.state)}] ${sanitizeText(thread.status)}`,
+            `${sanitizeText(thread.path)} [${threadState(thread).text}] ${sanitizeText(thread.status)}`,
         );
-        const selected = await ctx.ui.select("Subagent threads", labels);
+        const selected = await pagedSelect(ctx.ui, ctx.mode, "子代理线程", labels);
         if (selected === undefined) return;
         selectedPath = threads[labels.indexOf(selected)]?.path;
         if (!selectedPath) return;
       }
       if (selectedPath === "/root")
-        throw new Error("/root is the current Pi thread, not a subagent.");
+        throw new Error("/root 是当前 Pi 主线程。");
       const thread = controller.get(selectedPath);
       const children = controller.list().filter((child) => child.parent === selectedPath);
-      const title = `${sanitizeText(thread.path)} [${sanitizeText(thread.state)}] ${sanitizeText(thread.status)}`;
+      const title = `${sanitizeText(thread.path)} [${threadState(thread).text}] ${sanitizeText(thread.status)}`;
       const action = await ctx.ui.select(title, [
-        "View output",
-        "View transcript",
-        "Send input / resume",
-        ...(thread.state === "starting" || thread.state === "running" ? ["暂停", "中断", "Stop"] : []),
+        "查看输出",
+        "查看会话记录",
+        "发送输入／恢复",
+        ...(thread.state === "starting" || thread.state === "running" ? ["暂停", "中断", "停止"] : []),
         "接管",
-        ...(children.length ? ["Children"] : []),
-        "Back",
+        ...(children.length ? ["子线程"] : []),
+        "返回",
       ]);
-      if (!action || action === "Back") {
+      if (!action || action === "返回") {
         if (path) return;
         selectedPath = undefined;
         continue;
       }
-      if (action === "View output" || action === "View transcript") {
+      if (action === "查看输出" || action === "查看会话记录") {
         const text =
-          action === "View output"
+          action === "查看输出"
             ? controller.output(selectedPath)
             : await controller.transcript(selectedPath);
         // Built-in editor is a portable viewer; edits are explicitly discarded.
         await ctx.ui.editor(
-          `${sanitizeText(selectedPath)} — READ ONLY (changes discarded)`,
+          `${sanitizeText(selectedPath)} — 只读（修改不保存）`,
           text.split("\n").map(sanitizeText).join("\n"),
         );
-      } else if (action === "Send input / resume") {
-        const message = await ctx.ui.editor("Send input / resume retained session", "");
+      } else if (action === "发送输入／恢复") {
+        const message = await ctx.ui.editor("发送输入／恢复保留会话", "");
         if (message?.trim()) await controller.steer(selectedPath, message);
       } else if (action === "暂停") {
         controller.requestPause(selectedPath);
@@ -550,7 +592,7 @@ export async function showThreads(
         await controller.interrupt(selectedPath);
       } else if (action === "接管") {
         return selectedPath;
-      } else if (action === "Stop") {
+      } else if (action === "停止") {
         const state = controller.get(selectedPath).state;
         if (state !== "starting" && state !== "running") {
           ctx.ui.notify("仅可停止运行中的线程", "info");
@@ -561,8 +603,8 @@ export async function showThreads(
         );
         if (
           await ctx.ui.confirm(
-            "Stop thread",
-            `Stop ${sanitizeText(selectedPath)} and its descendants?` +
+            "停止线程",
+            `停止 ${sanitizeText(selectedPath)} 及其后代？` +
               (held ? "\n后代中的接管线程将无法恢复，直到恢复本线程。" : ""),
           )
         ) {
@@ -570,12 +612,12 @@ export async function showThreads(
           if (current === "starting" || current === "running") await controller.stop(selectedPath);
           else ctx.ui.notify("线程已结束，已取消停止", "info");
         }
-      } else if (action === "Children") {
+      } else if (action === "子线程") {
         const labels = children.map(
           (child) =>
-            `${sanitizeText(child.path)} [${sanitizeText(child.state)}] ${sanitizeText(child.status)}`,
+            `${sanitizeText(child.path)} [${threadState(child).text}] ${sanitizeText(child.status)}`,
         );
-        const selected = await ctx.ui.select("Children", labels);
+        const selected = await pagedSelect(ctx.ui, ctx.mode, "子线程", labels);
         if (selected !== undefined)
           selectedPath = children[labels.indexOf(selected)]?.path ?? selectedPath;
       }

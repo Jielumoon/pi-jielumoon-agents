@@ -16,6 +16,7 @@ import { DEFAULT_MANAGER_SETTINGS, loadManagerSettings } from "../src/prefs/sett
 import { subagentPrompt } from "../src/orch/prompt.ts";
 import { IMPORT_REQUEST_PREFIX, importWasOffered, markImportOffered } from "../src/prefs/agent-import.ts";
 import { createDialogDriver } from "./helpers/dialogDriver.ts";
+import { THREAD_STATUS_KEY } from "../src/ui/ui.ts";
 
 async function withCommands(
   body: (fixture: {
@@ -29,15 +30,19 @@ async function withCommands(
     tools: Map<string, any>;
     widgets: unknown[];
   }) => Promise<void>,
-  options: { initialMode?: "off" | "orchestration" } = {},
+  options: { initialMode?: "off" | "orchestration"; widgetStyle?: "default" | "jielumoon" } = {},
 ) {
   const cwd = mkdtempSync(join(tmpdir(), "pi-agents-command-"));
   const oldDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = cwd;
-  if (options.initialMode) {
+  if (options.initialMode || options.widgetStyle) {
     mkdirSync(join(cwd, "subagent-manager"), { recursive: true });
-    writeFileSync(join(cwd, "subagent-manager", "settings.json"), JSON.stringify({ subagentMode: options.initialMode }));
-  } else markImportOffered(cwd); // Enabled command tests do not scan external agent directories.
+    writeFileSync(join(cwd, "subagent-manager", "settings.json"), JSON.stringify({
+      ...(options.initialMode ? { subagentMode: options.initialMode } : {}),
+      ...(options.widgetStyle ? { widgetStyle: options.widgetStyle } : {}),
+    }));
+  }
+  if (!options.initialMode) markImportOffered(cwd); // Enabled command tests do not scan external agent directories.
   const sessionManager = SessionManager.inMemory(cwd);
   const hooks = new Map<string, Function>();
   const renders: string[][] = [];
@@ -175,6 +180,34 @@ test("root turn lifecycle collapses the settled preview without losing the agent
     // A replacement session must not inherit the previous root turn's UI state.
     await hooks.get("session_start")!({ reason: "resume" }, ctx);
     assert.match(preview().join("\n"), /Agents/);
+  }, { widgetStyle: "default" }); // 上游默认风格的回归；jielumoon 版见下一条。
+});
+
+test("未配置时默认 jielumoon：根轮次结束折叠为中文摘要，状态行独立发布并在关闭时清理", async () => {
+  await withCommands(async ({ ctx, hooks, widgets }) => {
+    const statuses = new Map<string, string>();
+    (ctx.ui as { setStatus(key: string, value: string | undefined): void }).setStatus = (key, value) => {
+      if (value === undefined) statuses.delete(key);
+      else statuses.set(key, value);
+    };
+    await hooks.get("agent_start")!({}, ctx);
+    seedThreads(ctx, ["/root/done"]);
+    await hooks.get("session_tree")!({}, ctx);
+    const preview = () => {
+      if (widgets.at(-1) === undefined) return [];
+      const component = (widgets.at(-1) as Function)({ requestRender() {} });
+      const lines = component.render(100) as string[];
+      component.dispose();
+      return lines;
+    };
+    const full = preview().join("\n");
+    assert.match(full, /└─ ✓ 1\. \/root\/done\s+已完成/);
+    assert.doesNotMatch(full, /Agents/);
+    assert.equal(statuses.get(THREAD_STATUS_KEY), "子代理 1 已完成");
+    await hooks.get("agent_end")!({}, ctx);
+    assert.deepEqual(preview().map((line) => line.trimEnd()), ["子代理 1 已完成"]);
+    await hooks.get("session_shutdown")!({}, ctx);
+    assert.equal(statuses.has(THREAD_STATUS_KEY), false, "关闭会话不留下过期状态行");
   });
 });
 
@@ -284,7 +317,7 @@ test("tree opens overlays and status is rejected, and tree completes thread path
     assert.equal(renders.length, 0);
     notifications.length = 0;
     await command.handler("tree", ctx);
-    assert.match(renders.at(-1)!.join("\n"), /Agents tree/);
+    assert.match(renders.at(-1)!.join("\n"), /子代理线程树/);
     await command.handler("tree /root/zeta", ctx);
     assert.ok(renders.at(-1)!.some((line) => /›.*\/root\/zeta/.test(line)));
     assert.doesNotMatch(notifications.at(-1) ?? "", /Usage:/);
@@ -367,7 +400,7 @@ test("saving widget mode refreshes immediately and reload reads the persisted ch
     assert.equal(renderWidget().length, 1, "Reload applies a choice changed on disk");
     await hooks.get("session_tree")!({}, ctx);
     assert.equal(renderWidget().length, 1, "Session attachment reloads the choice");
-  });
+  }, { widgetStyle: "default" });
 });
 
 test("agents reap persists removals, refreshes the widget, and completes by name", async () => {
