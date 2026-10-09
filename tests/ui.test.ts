@@ -384,6 +384,54 @@ test("editor command accepts quoted argv but rejects shell operators", () => {
   }
 });
 
+test("Actions 暂停和中断调用控制层，接管交给实时视图持锁", async () => {
+  const view = thread("/root/a");
+  const calls: string[] = [];
+  const choices = ["暂停", "中断", "接管"];
+  const controller = {
+    list: () => [view], get: () => view,
+    requestPause: () => { calls.push("pause"); return view; },
+    interrupt: async () => { calls.push("interrupt"); view.state = "paused"; return view; },
+    acquireTakeover: () => { throw new Error("菜单不持锁"); },
+  } as unknown as ThreadController;
+  const ctx = { hasUI: true, ui: {
+    select: async (_title: string, options: string[]) => {
+      const chosen = choices.shift();
+      assert.ok(chosen && options.includes(chosen));
+      return chosen;
+    },
+    notify: (message: string) => { throw new Error(message); },
+  } } as unknown as ExtensionCommandContext;
+  assert.equal(await showThreads(ctx, controller, view.path), view.path);
+  assert.deepEqual(calls, ["pause", "interrupt"]);
+});
+
+test("Actions 停止确认提示接管后代，确认期间完成则保留结果", async () => {
+  const view = thread("/root/a");
+  const held = thread("/root/a/held", { state: "paused", takeover: true });
+  let stops = 0;
+  const notices: string[] = [];
+  const choices = ["Stop", "Back"];
+  const controller = {
+    list: () => [view, held], get: () => structuredClone(view),
+    stop: async () => { stops++; return view; },
+  } as unknown as ThreadController;
+  const ctx = { hasUI: true, ui: {
+    select: async () => choices.shift(),
+    confirm: async (_title: string, message: string) => {
+      assert.match(message, /后代中的接管线程将无法恢复/);
+      view.state = "completed";
+      view.output = "已完成结果";
+      return true;
+    },
+    notify: (message: string) => { notices.push(message); },
+  } } as unknown as ExtensionCommandContext;
+  await showThreads(ctx, controller, view.path);
+  assert.equal(stops, 0);
+  assert.equal(view.output, "已完成结果");
+  assert.deepEqual(notices, ["线程已结束，已取消停止"]);
+});
+
 test("thread dialogs exclude root, discard viewer edits, and resume through steer", async () => {
   const views = [thread("/root"), thread("/worker", { state: "completed" })];
   const calls: string[] = [];
@@ -406,6 +454,10 @@ test("thread dialogs exclude root, discard viewer edits, and resume through stee
     stop: async () => {
       throw new Error("unexpected stop");
     },
+    requestPause: () => { throw new Error("unexpected pause"); },
+    interrupt: async () => { throw new Error("unexpected interrupt"); },
+    acquireTakeover: () => { throw new Error("unexpected takeover"); },
+    releaseTakeover: () => { throw new Error("unexpected release"); },
   };
   const ctx = {
     hasUI: true,

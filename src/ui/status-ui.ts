@@ -215,6 +215,10 @@ export class StatusDialog {
     const index = this.locate(rows);
     const row = rows[index];
     if (row) this.selectedPath = row.path;
+    if (data === "a" && this.navigation && row?.thread && row.path !== ROOT) {
+      this.done(row.path);
+      return;
+    }
     if (keys.matches(data, "tui.select.confirm")) {
       if (this.navigation && row?.path === ROOT) this.done(undefined);
       else if (row?.thread && row.path !== ROOT) this.done(row.path);
@@ -357,7 +361,7 @@ export class StatusDialog {
       height,
       this.heading(rows, start, treeCount),
       body,
-      this.navigation ? "Esc main · ↑↓ select · ←→ fold · i Actions · Ctrl+C stop all" : FOOTER,
+      this.navigation ? "Esc main · ↑↓ select · ←→ fold · a attach · i Actions · Ctrl+C stop all" : FOOTER,
     );
   }
 
@@ -451,6 +455,7 @@ export class AgentNavigationController {
     selectedPath?: string,
     nerdFontIcons = false,
     loaderStyle: LoaderStyle = "circle",
+    options: { direct?: "watch" | "takeover" } = {},
   ): Promise<void> {
     if (this.opening) return this.opening;
     if (!canOpenDialog(ctx)) return Promise.resolve();
@@ -514,9 +519,11 @@ export class AgentNavigationController {
         // Defer until Pi has installed/focused the overlay.
         void Promise.resolve()
           .then(async () => {
+            let direct = options.direct ? selectedPath : undefined;
+            let takeControl = options.direct === "takeover";
             while (generation === this.generation) {
               let treeDialog: StatusDialog | undefined;
-              const chosen = await session.mount<
+              const chosen = direct ? { kind: "watch" as const, path: direct } : await session.mount<
                 { kind: "watch" | "actions"; path: string } | undefined
               >((tui, activeTheme, _keys, finish) => {
                 treeDialog = new StatusDialog(
@@ -537,10 +544,15 @@ export class AgentNavigationController {
                 treeDialog.startRefresh();
                 return treeDialog;
               });
+              direct = undefined;
               treeDialog?.dispose();
               if (!chosen || generation !== this.generation) break;
               if (chosen.kind === "actions") {
-                await showThreads(scoped, service, chosen.path);
+                const takeover = await showThreads(scoped, service, chosen.path);
+                if (takeover) {
+                  direct = takeover;
+                  takeControl = true;
+                }
                 continue;
               }
               let viewport = this.viewports.get(chosen.path);
@@ -559,8 +571,10 @@ export class AgentNavigationController {
                     finish,
                     nerdFontIcons,
                     loaderStyle,
+                    takeControl,
                   ),
               );
+              takeControl = false;
               if (result !== "back") break;
             }
           })

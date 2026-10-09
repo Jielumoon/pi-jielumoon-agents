@@ -18,7 +18,7 @@ import { createInheritedToolSource } from "./orch/inherited-tools.ts";
 import { subagentPrompt } from "./orch/prompt.ts";
 import { agentTools } from "./orch/tools.ts";
 import { editAgentTypes, updateWidget } from "./ui/ui.ts";
-import { canOpenDialog, dialogMenu } from "./ui/dialog.ts";
+import { canOpenDialog, dialogMenu, dialogText } from "./ui/dialog.ts";
 import type { SavedThread, ThreadEvent, ThreadView } from "./types.ts";
 import { COST_ENTRY, CostLedger } from "./orch/cost-ledger.ts";
 import { CostFooterController } from "./ui/cost-footer.ts";
@@ -146,7 +146,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
           manager && context
             ? navigation.open(
                 context,
-                manager.scope("/root"),
+                manager.scope("/root", { origin: "user" }),
                 undefined,
                 limits.nerdFontIcons,
                 limits.loaderStyle,
@@ -645,7 +645,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
     manager = undefined;
     context = undefined;
   });
-  const agentSubcommands = ["tree", "settings", "types", "import", "reload", "reap"] as const;
+  const agentSubcommands = ["tree", "attach", "settings", "types", "import", "reload", "reap"] as const;
   pi.registerCommand("agents", {
     description: "Configure agent settings, import/edit definitions, or show the live tree",
     getArgumentCompletions: (argumentText) => {
@@ -653,13 +653,13 @@ export default function piSubagent(pi: ExtensionAPI): void {
       const completed = text.match(/^(\S+)(\s+)([\s\S]*)$/);
       if (completed) {
         const command = completed[1]!.toLowerCase();
-        if (command === "tree") {
+        if (command === "tree" || command === "attach") {
           const paths = (manager?.list() ?? [])
             .map((thread) => thread.path)
             .filter((path) => path !== "/root");
           const matched = fuzzyFilter(paths, completed[3]!.trimStart(), (path) => path);
           if (matched.length === 0) return null;
-          return matched.map((path) => ({ value: `tree ${path}`, label: path }));
+          return matched.map((path) => ({ value: `${command} ${path}`, label: path }));
         }
         if ((agentSubcommands as readonly string[]).includes(command)) return null;
       }
@@ -734,17 +734,39 @@ export default function piSubagent(pi: ExtensionAPI): void {
             : "No completed agents eligible for reaping.",
           "info",
         );
+      } else if (command === "attach") {
+        if (!canOpenDialog(ctx)) return;
+        const service = requireManager().scope("/root", { origin: "user" });
+        let path = rest.join(" ");
+        if (!path) {
+          const threads = service.list();
+          if (!threads.length) {
+            ctx.ui.notify("No subagent threads.", "info");
+            return;
+          }
+          path = (await dialogMenu(ctx, "选择实时线程", threads.map((thread) => ({
+            id: thread.path, label: thread.path, value: thread.state, help: thread.task,
+          })))) ?? "";
+          if (!path) return;
+        }
+        try {
+          const thread = service.get(path);
+          if (thread.path === "/root") throw new Error("/root is the current Pi thread, not a subagent.");
+          await navigation.open(ctx, service, thread.path, limits.nerdFontIcons, limits.loaderStyle, { direct: "watch" });
+        } catch (error) {
+          ctx.ui.notify(dialogText(error instanceof Error ? error.message : String(error)), "error");
+        }
       } else if (command === "tree") {
         await navigation.open(
           ctx,
-          requireManager().scope("/root"),
+          requireManager().scope("/root", { origin: "user" }),
           rest.join(" ") || undefined,
           limits.nerdFontIcons,
           limits.loaderStyle,
         );
       } else
         ctx.ui.notify(
-          "Usage: /agents [tree [path] | settings | types | import | reload | reap]",
+          "Usage: /agents [tree [path] | attach [path] | settings | types | import | reload | reap]",
           "warning",
         );
     },

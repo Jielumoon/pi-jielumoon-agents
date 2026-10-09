@@ -11,9 +11,11 @@ import { markImportOffered } from "../src/prefs/agent-import.ts";
 import { DEFAULT_MANAGER_SETTINGS, loadManagerSettings, saveManagerSettings, LOADER_STYLES, type LoaderStyle } from "../src/prefs/settings.ts";
 import { AGENT_LOADERS } from "../src/ui/agent-loader.ts";
 import { ThreadManager } from "../src/orch/manager.ts";
-import type { ThreadView } from "../src/types.ts";
+import type { ThreadOrigin, ThreadView } from "../src/types.ts";
 import { AgentNavigationEditor } from "../src/ui/agent-navigation-editor.ts";
 import { StatusDialog } from "../src/ui/status-ui.ts";
+import { LiveAgentView } from "../src/ui/live-agent-view.ts";
+import { DialogMenu } from "../src/ui/dialog.ts";
 import { createDialogDriver } from "./helpers/dialogDriver.ts";
 
 class FakeTerminal implements Terminal {
@@ -49,6 +51,8 @@ async function fixture(
     ctx: ExtensionContext;
     hooks: Map<string, Function>;
     driver: ReturnType<typeof createDialogDriver>;
+    manager(): ThreadManager;
+    scopes: ThreadOrigin[];
   }) => Promise<void>,
   options: {
     mode?: "tui" | "rpc"; hasUI?: boolean; draft?: string;
@@ -73,6 +77,16 @@ async function fixture(
     },
   });
   const list = mock.method(ThreadManager.prototype, "list", () => options.threads ?? []);
+  let current: ThreadManager | undefined;
+  const scopes: ThreadOrigin[] = [];
+  const originalScope = ThreadManager.prototype.scope;
+  const scope = mock.method(ThreadManager.prototype, "scope", function (
+    this: ThreadManager, caller: string, options?: { origin?: ThreadOrigin },
+  ) {
+    current = this;
+    scopes.push(options?.origin ?? "model");
+    return originalScope.call(this, caller, options);
+  });
   const hooks = new Map<string, Function>();
   const sessionManager = SessionManager.inMemory(cwd);
   sessionManager.appendMessage({ role: "user", content: "old prompt", timestamp: 1 });
@@ -139,17 +153,144 @@ async function fixture(
     piSubagent(pi);
     await hooks.get("session_start")!({ reason: options.reason ?? "resume" }, ctx);
     await run({ editor: () => editor, installations: () => installations,
-      widget: () => widget?.render(120) ?? [], command, ctx, hooks, driver });
+      widget: () => widget?.render(120) ?? [], command, ctx, hooks, driver,
+      manager: () => { assert.ok(current); return current; }, scopes });
   } finally {
     await hooks.get("session_shutdown")?.({}, ctx);
     widget?.dispose?.();
     list.mock.restore();
+    scope.mock.restore();
     host.stop();
     if (oldDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = oldDir;
     rmSync(cwd, { recursive: true, force: true });
   }
 }
+
+function retainForView(manager: ThreadManager, threads: ThreadView[]) {
+  manager.restore(threads.map((view) => ({
+    view, definition: { name: "worker", description: "测试", systemPrompt: "测试线程" }, inherited: [],
+  })));
+  // 只替换 transcript 附着，接管锁和释放事件仍走真实 manager。
+  return mock.method(manager, "observeTranscript", async (_caller: string, path: string) => ({
+    snapshot: { revision: 0, generation: 1, messages: [], assistant: null, tools: [], inheritedCount: 0, thread: manager.get(path) },
+    unsubscribe() {},
+  }));
+}
+
+test("attach 补全并直接观察，UI 输入带 user 来源且 Esc 回树", async () => {
+  const rows = [thread("paused")];
+  await fixture(async ({ command, ctx, driver, manager, scopes }) => {
+    assert.ok(command.getArgumentCompletions("att").some((item: any) => item.value === "attach"));
+    assert.deepEqual(command.getArgumentCompletions("attach work"),
+      [{ value: "attach /root/worker", label: "/root/worker" }]);
+    await command.handler("tree", ctx);
+    const current = manager();
+    const observation = retainForView(current, rows);
+    const steering = mock.method(current, "steer", async () => current.get(rows[0]!.path));
+    const sessionId = ctx.sessionManager.getSessionId();
+    const mounted: string[] = [];
+    driver.onChild = async (component) => {
+      if (component instanceof LiveAgentView) {
+        mounted.push("view");
+        component.handleInput("继续任务");
+        component.handleInput("\x14");
+        component.handleInput("\r");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        component.handleInput("\t");
+        component.handleInput("T");
+        assert.equal(current.get(rows[0]!.path).takeover, true);
+        component.handleInput("\x1b");
+      } else {
+        assert.ok(component instanceof StatusDialog);
+        mounted.push("tree");
+        component.handleInput("\x1b");
+      }
+      return true;
+    };
+    try {
+      await command.handler("attach /root/worker", ctx);
+      assert.deepEqual(mounted, ["view", "tree"]);
+      assert.equal(scopes.at(-1), "user");
+      assert.deepEqual(steering.mock.calls[0]!.arguments,
+        ["/root", "/root/worker", "继续任务", undefined, "followUp", "user"]);
+      assert.equal(current.get(rows[0]!.path).takeover, undefined);
+      assert.equal(ctx.sessionManager.getSessionId(), sessionId);
+      assert.equal(ctx.sessionManager.getEntries().filter((entry) =>
+        entry.type === "custom" && JSON.stringify(entry.data).includes("用户已退出接管")).length, 1);
+    } finally { steering.mock.restore(); observation.mock.restore(); }
+  }, { threads: rows });
+});
+
+test("无路径 attach 使用分页菜单选线程，取消和无效路径不挂载视图", async () => {
+  const rows = [thread("paused"), ...Array.from({ length: 11 }, (_, i) => thread("paused", `/root/worker-${i}`))];
+  await fixture(async ({ command, ctx, driver, manager }) => {
+    await command.handler("tree", ctx);
+    const observation = retainForView(manager(), rows);
+    const messages: string[] = [];
+    const notices = mock.method(ctx.ui, "notify", (message: string) => { messages.push(message); });
+    const mounted: string[] = [];
+    let cancel = false;
+    driver.onChild = (component) => {
+      if (component instanceof DialogMenu) {
+        mounted.push("picker");
+        assert.equal(component.rows.length, 12);
+        if (cancel) component.handleInput("\x1b");
+        else {
+          component.render(80);
+          component.handleInput("\x1b[6~");
+          component.handleInput("\x1b[H");
+          component.handleInput("\r");
+        }
+      } else {
+        assert.ok(component instanceof LiveAgentView);
+        mounted.push("view");
+        component.handleInput("\x11");
+      }
+      return true;
+    };
+    try {
+      await command.handler("attach", ctx);
+      assert.deepEqual(mounted, ["picker", "view"]);
+      cancel = true;
+      await command.handler("attach", ctx);
+      assert.deepEqual(mounted, ["picker", "view", "picker"]);
+      await command.handler("attach /root", ctx);
+      await command.handler("attach /missing", ctx);
+      assert.equal(mounted.length, 3);
+      assert.match(messages.join("\n"), /not a subagent/);
+      assert.match(messages.join("\n"), /Unknown thread/);
+    } finally { notices.mock.restore(); observation.mock.restore(); }
+  }, { threads: rows });
+});
+
+test("shutdown 和 switch/tree/fork 外部关闭静默清锁，不通知父线程", async () => {
+  for (const event of ["session_before_switch", "session_before_tree", "session_before_fork", "session_shutdown"]) {
+    const rows = [thread("paused")];
+    await fixture(async ({ command, ctx, driver, manager, hooks }) => {
+      await command.handler("tree", ctx);
+      const current = manager();
+      const observation = retainForView(current, rows);
+      const release = mock.method(current, "releaseTakeover", current.releaseTakeover);
+      driver.onChild = async (component) => {
+        assert.ok(component instanceof LiveAgentView);
+        component.handleInput("\t");
+        component.handleInput("T");
+        assert.equal(current.get(rows[0]!.path).takeover, true);
+        await hooks.get(event)!({}, ctx);
+        return true;
+      };
+      try {
+        await command.handler("attach /root/worker", ctx);
+        assert.equal(current.get(rows[0]!.path).takeover, undefined);
+        assert.equal(release.mock.calls.length, 1);
+        assert.deepEqual(release.mock.calls[0]!.arguments, ["/root", "/root/worker", { notify: false }]);
+        assert.equal(ctx.sessionManager.getEntries().some((entry) =>
+          entry.type === "custom" && JSON.stringify(entry.data).includes("用户已退出接管")), false);
+      } finally { release.mock.restore(); observation.mock.restore(); }
+    }, { threads: rows });
+  }
+});
 
 test("root passes the persisted loader family to widgets, tree command and browser gesture", async () => {
   const icon = "\uf121";

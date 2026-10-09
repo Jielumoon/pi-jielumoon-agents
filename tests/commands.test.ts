@@ -100,7 +100,7 @@ async function withCommands(
   }
 }
 
-const SUBCOMMANDS = ["tree", "settings", "types", "import", "reload", "reap"].map((value) => ({
+const SUBCOMMANDS = ["tree", "attach", "settings", "types", "import", "reload", "reap"].map((value) => ({
   value,
   label: value,
 }));
@@ -325,6 +325,8 @@ test("CombinedAutocompleteProvider completes /agents then its subcommands", asyn
       await apply("/agents  tree /root/al", "tree /root/alpha"),
       "/agents tree /root/alpha",
     );
+    assert.equal(await apply("/agents at", "attach"), "/agents attach");
+    assert.equal(await apply("/agents attach /root/al", "attach /root/alpha"), "/agents attach /root/alpha");
   });
 });
 

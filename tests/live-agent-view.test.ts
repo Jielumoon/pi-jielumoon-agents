@@ -11,6 +11,7 @@ import {
 import { LiveAgentView, type AgentViewportState } from "../src/ui/live-agent-view.ts";
 import type {
   ThreadService,
+  SteeringMode,
   TranscriptListener,
   TranscriptObservation,
   TranscriptSnapshot,
@@ -50,33 +51,59 @@ function launch(
   initial: TranscriptSnapshot = snapshot(),
   rows = 10,
   viewport: AgentViewportState = { scrollTop: 0, follow: true },
-  options: { path?: string; steer?: ThreadService["steer"]; theme?: Theme } = {},
+  options: { path?: string; steer?: ThreadService["steer"]; theme?: Theme; service?: Partial<ThreadService> } = {},
 ) {
+  let current = initial;
   let listener: TranscriptListener = () => {};
   let unsubscribed = 0;
   let renders = 0;
   const done: string[] = [];
   const steers: Array<{ path: string; message: string }> = [];
+  const modes: SteeringMode[] = [];
+  const controls: Array<{ action: string; path: string; notify?: boolean }> = [];
   const service = {
+    get: () => current.thread!,
+    list: () => current.thread ? [current.thread] : [],
     async observeTranscript(_path: string, receive: TranscriptListener) {
       listener = receive;
       return {
-        snapshot: initial,
+        snapshot: current,
         unsubscribe() {
           unsubscribed++;
         },
       };
     },
-    async steer(path: string, message: string) {
+    async steer(path: string, message: string, timeoutMs?: number, mode: SteeringMode = "steer") {
       steers.push({ path, message });
-      return options.steer ? options.steer(path, message) : initial.thread;
+      modes.push(mode);
+      return options.steer ? options.steer(path, message, timeoutMs, mode) : current.thread;
     },
-    stop() {
-      throw new Error("watch must not stop");
+    requestPause(path: string) {
+      controls.push({ action: "pause", path });
+      return current.thread;
+    },
+    async interrupt(path: string) {
+      controls.push({ action: "interrupt", path });
+      return current.thread;
+    },
+    acquireTakeover(path: string) {
+      controls.push({ action: "acquire", path });
+      current = { ...current, thread: { ...current.thread!, takeover: true } };
+      return current.thread;
+    },
+    releaseTakeover(path: string, { notify = true } = {}) {
+      controls.push({ action: "release", path, notify });
+      current = { ...current, thread: { ...current.thread!, takeover: false } };
+      return current.thread;
+    },
+    async stop(path: string) {
+      controls.push({ action: "stop", path });
+      return current.thread;
     },
     spawn() {
       throw new Error("watch must not spawn");
     },
+    ...options.service,
   } as unknown as ThreadService;
   const view = new LiveAgentView(
     {
@@ -96,7 +123,10 @@ function launch(
     viewport,
     done,
     steers,
-    emit: (next: TranscriptSnapshot) => listener(next),
+    modes,
+    controls,
+    service,
+    emit: (next: TranscriptSnapshot) => { current = next; listener(next); },
     get renders() {
       return renders;
     },
@@ -113,7 +143,7 @@ test("live viewer shows assistant/tool streams and browsing never sends input", 
   );
   await tick();
   let content = live.view.render(120).join("\n");
-  assert.match(content, /Watching — main continues/);
+  assert.match(content, /观察中/);
   assert.match(content, /inherited messages collapsed/);
   assert.match(content, /child task/);
   assert.doesNotMatch(content, /parent context/);
@@ -771,6 +801,191 @@ test("viewer fits and covers tiny/large terminals and sanitizes all untrusted te
     }
     live.view.dispose();
   }
+});
+
+test("输入模式保留普通控制字母，投递切换先于 Input 且不提交", async () => {
+  const live = launch();
+  await tick();
+  try {
+    live.view.handleInput("Tpxsf 草稿");
+    assert.deepEqual(live.controls, []);
+    live.view.handleInput("\x14");
+    assert.match(live.view.render(120).at(-1)!, /FollowUp > Tpxsf 草稿/);
+    live.view.handleInput("\x1b\r");
+    assert.match(live.view.render(120).at(-1)!, /Steer > Tpxsf 草稿/);
+    live.view.handleInput("\x1b[116;5u");
+    assert.deepEqual(live.steers, []);
+    live.view.handleInput("\r");
+    await tick();
+    assert.deepEqual(live.modes, ["followUp"]);
+    assert.deepEqual(live.steers, [{ path: "/root/a", message: "Tpxsf 草稿" }]);
+    live.view.handleInput("\t");
+    live.view.handleInput("f");
+    live.view.handleInput("\x14");
+    assert.match(live.view.render(120).at(-1)!, /Steer >/);
+    live.view.handleInput("\x1b\r");
+    assert.match(live.view.render(120).at(-1)!, /FollowUp >/);
+    assert.equal(live.steers.length, 1);
+  } finally { live.view.dispose(); }
+});
+
+test("浏览按键调用暂停和中断，T 接管切换与退出通知幂等", async () => {
+  const live = launch();
+  await tick();
+  live.view.handleInput("\t");
+  live.view.handleInput("T");
+  assert.match(live.view.render(120).join("\n"), /接管中/);
+  for (const key of ["p", "x", "\x18", "\x1b[120;5u"]) {
+    live.view.handleInput(key);
+    await tick();
+  }
+  assert.deepEqual(live.controls.map((call) => call.action),
+    ["acquire", "pause", "interrupt", "interrupt", "interrupt"]);
+  live.view.handleInput("T");
+  assert.match(live.view.render(120).join("\n"), /观察中/);
+  live.view.handleInput("T");
+  live.view.handleInput("\x11");
+  live.view.dispose();
+  live.view.dispose();
+  assert.deepEqual(live.done, ["main"]);
+  assert.deepEqual(live.controls.filter((call) => call.action === "release"), [
+    { action: "release", path: "/root/a", notify: true },
+    { action: "release", path: "/root/a", notify: true },
+  ]);
+});
+
+test("视图内停止确认可取消，确认只停一次并保留接管和草稿", async () => {
+  const initial = snapshot();
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  let stops = 0;
+  const live = launch(initial, 18, undefined, { service: {
+    list: () => [initial.thread!, { ...initial.thread!, path: "/root/a/held", parent: "/root/a", state: "paused", takeover: true }],
+    stop: async () => { stops++; await pending; return initial.thread!; },
+  } });
+  await tick();
+  try {
+    live.view.handleInput("待发草稿");
+    live.view.handleInput("\t");
+    live.view.handleInput("T");
+    for (const cancel of ["\x1b", "n", "\x03", "\x11"]) {
+      live.view.handleInput("s");
+      assert.match(live.view.render(100).join("\n"), /后代中的接管线程将无法恢复/);
+      live.view.handleInput(cancel);
+      assert.deepEqual(live.done, []);
+      assert.equal(live.service.get("/root/a").takeover, true);
+      assert.equal(stops, 0);
+    }
+    live.view.handleInput("s");
+    live.view.handleInput("\r");
+    live.view.handleInput("s");
+    live.view.handleInput("y");
+    assert.equal(stops, 1);
+    finish();
+    await tick();
+    assert.deepEqual(live.done, []);
+    assert.equal(live.service.get("/root/a").takeover, true);
+    assert.match(live.view.render(100).at(-1)!, /待发草稿/);
+    live.view.handleInput("\x1b");
+    assert.deepEqual(live.done, ["back"]);
+    assert.equal(live.controls.at(-1)!.notify, true);
+  } finally { live.view.dispose(); }
+});
+
+test("确认期间完成取消停止，已完成线程不能重新打开停止确认", async () => {
+  const initial = snapshot();
+  const live = launch(initial, 14);
+  await tick();
+  try {
+    live.view.handleInput("\t");
+    live.view.handleInput("T");
+    live.view.handleInput("s");
+    live.emit(snapshot({ revision: 1, thread: { ...initial.thread!, state: "completed", output: "已完成结果", takeover: true } }));
+    live.view.handleInput("y");
+    assert.match(live.view.render(100).join("\n"), /线程已结束，已取消停止/);
+    assert.equal(live.service.get("/root/a").output, "已完成结果");
+    assert.equal(live.controls.some((call) => call.action === "stop"), false);
+    assert.deepEqual(live.done, []);
+    live.view.handleInput("s");
+    assert.match(live.view.render(100).join("\n"), /仅可停止运行中的线程/);
+    assert.match(live.view.render(100).join("\n"), /接管中/);
+  } finally { live.view.dispose(); }
+});
+
+test("主动离开通知释放，dispose 兜底只静默释放一次", async () => {
+  for (const key of ["\x1b", "\x03", "\x11", undefined]) {
+    const live = launch();
+    await tick();
+    live.view.handleInput("\t");
+    live.view.handleInput("T");
+    if (key) live.view.handleInput(key);
+    live.view.dispose();
+    live.view.dispose();
+    assert.deepEqual(live.controls.filter((call) => call.action === "release"),
+      [{ action: "release", path: "/root/a", notify: key !== undefined }]);
+    assert.equal(live.unsubscribed, 1);
+  }
+});
+
+test("祖先 stopped 或容量满时恢复提示原因，保留视图、草稿和接管", async () => {
+  for (const error of ["Cannot continue under stopped ancestor /root; resume it first", "Concurrent thread limit reached; wait for a thread to settle"]) {
+    const initial = snapshot();
+    const live = launch(snapshot({ thread: { ...initial.thread!, state: "paused" } }), 14, undefined,
+      { steer: async () => { throw new Error(error); } });
+    await tick();
+    try {
+      live.view.handleInput("\t");
+      live.view.handleInput("T");
+      live.view.handleInput("\t");
+      live.view.handleInput("继续任务");
+      live.view.handleInput("\r");
+      await tick();
+      assert.match(live.view.render(120).join("\n"), new RegExp(error));
+      assert.match(live.view.render(120).at(-1)!, /继续任务/);
+      assert.equal(live.service.get("/root/a").takeover, true);
+      assert.deepEqual(live.done, []);
+    } finally { live.view.dispose(); }
+  }
+});
+
+test("控制失败在 status 行显示原因，不退出接管视图", async () => {
+  const live = launch(snapshot(), 14, undefined, { service: {
+    requestPause: () => { throw new Error("暂停失败"); },
+    interrupt: async () => { throw new Error("中断失败"); },
+    stop: async () => { throw new Error("停止失败"); },
+  } });
+  await tick();
+  try {
+    live.view.handleInput("\t");
+    live.view.handleInput("T");
+    for (const [key, error] of [["p", "暂停失败"], ["x", "中断失败"], ["s", "停止失败"]]) {
+      live.view.handleInput(key!);
+      if (key === "s") live.view.handleInput("y");
+      await tick();
+      assert.match(live.view.render(100).join("\n"), new RegExp(error!));
+      assert.equal(live.service.get("/root/a").takeover, true);
+      assert.deepEqual(live.done, []);
+    }
+  } finally { live.view.dispose(); }
+});
+
+test("中文接管、followUp 和确认提示在窄屏内保持完整行宽", async () => {
+  const live = launch(snapshot({ messages: [message("中文任务🙂 English")] }), 12);
+  await tick();
+  try {
+    live.view.handleInput("继续🙂");
+    live.view.handleInput("\x14");
+    live.view.handleInput("\t");
+    live.view.handleInput("T");
+    for (const confirm of [false, true]) {
+      if (confirm) live.view.handleInput("s");
+      for (const width of [1, 20, 40, 100]) {
+        const frame = live.view.render(width);
+        assert.equal(frame.length, 12);
+        for (const line of frame) assert.equal(visibleWidth(line), width);
+      }
+    }
+  } finally { live.view.dispose(); }
 });
 
 test("burst updates coalesce renders and disposed/older subscriptions cannot repaint", async () => {

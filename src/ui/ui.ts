@@ -45,10 +45,12 @@ import { AGENT_PROGRESS_INTERVAL, agentProgressIcon, isAgentLoaderGlyph } from "
 export { AGENT_PROGRESS_INTERVAL, agentProgressIcon } from "./agent-loader.ts";
 import { buildStatusTree, lastStarted, type StatusRow } from "./thread-tree.ts";
 import { THINKING_LEVELS, type AgentType, type ThreadService, type ThreadView } from "../types.ts";
+import { isDescendant } from "../orch/paths.ts";
 
 export type ThreadController = Pick<
   ThreadService,
-  "list" | "get" | "output" | "transcript" | "observeTranscript" | "steer" | "stop"
+  "list" | "get" | "output" | "transcript" | "observeTranscript" | "steer" | "stop" |
+  "requestPause" | "interrupt" | "acquireTakeover" | "releaseTakeover"
 >;
 
 /** Plain terminal-safe text: never pass agent-supplied terminal commands through. */
@@ -490,7 +492,7 @@ export async function showThreads(
   ctx: ExtensionContext,
   controller: ThreadController,
   path?: string,
-): Promise<void> {
+): Promise<string | undefined> {
   if (!ctx.hasUI) return;
   let selectedPath = path;
   while (true) {
@@ -519,7 +521,8 @@ export async function showThreads(
         "View output",
         "View transcript",
         "Send input / resume",
-        "Stop",
+        ...(thread.state === "starting" || thread.state === "running" ? ["暂停", "中断", "Stop"] : []),
+        "接管",
         ...(children.length ? ["Children"] : []),
         "Back",
       ]);
@@ -541,14 +544,32 @@ export async function showThreads(
       } else if (action === "Send input / resume") {
         const message = await ctx.ui.editor("Send input / resume retained session", "");
         if (message?.trim()) await controller.steer(selectedPath, message);
+      } else if (action === "暂停") {
+        controller.requestPause(selectedPath);
+      } else if (action === "中断") {
+        await controller.interrupt(selectedPath);
+      } else if (action === "接管") {
+        return selectedPath;
       } else if (action === "Stop") {
+        const state = controller.get(selectedPath).state;
+        if (state !== "starting" && state !== "running") {
+          ctx.ui.notify("仅可停止运行中的线程", "info");
+          continue;
+        }
+        const held = controller.list().some(
+          (child) => child.takeover && isDescendant(child.path, selectedPath!),
+        );
         if (
           await ctx.ui.confirm(
             "Stop thread",
-            `Stop ${sanitizeText(selectedPath)} and its descendants?`,
+            `Stop ${sanitizeText(selectedPath)} and its descendants?` +
+              (held ? "\n后代中的接管线程将无法恢复，直到恢复本线程。" : ""),
           )
-        )
-          await controller.stop(selectedPath);
+        ) {
+          const current = controller.get(selectedPath).state;
+          if (current === "starting" || current === "running") await controller.stop(selectedPath);
+          else ctx.ui.notify("线程已结束，已取消停止", "info");
+        }
       } else if (action === "Children") {
         const labels = children.map(
           (child) =>

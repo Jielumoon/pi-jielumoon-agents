@@ -11,7 +11,8 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import type { ThreadService, TranscriptSnapshot } from "../types.ts";
+import type { SteeringMode, ThreadService, ThreadView, TranscriptSnapshot } from "../types.ts";
+import { isDescendant } from "../orch/paths.ts";
 import { dialogText, type DialogHost } from "./dialog.ts";
 import { AGENT_PROGRESS_INTERVAL, agentProgressIcon, agentTypeLabel } from "./ui.ts";
 import type { LoaderStyle } from "../prefs/settings.ts";
@@ -75,8 +76,11 @@ export class LiveAgentView {
   private scroll: ScrollView;
   private content: string[] = [];
   private restoreViewport = true;
-  private input = new Input({ prompt: "Steer > " });
+  private input = new Input({ prompt: "" });
   private editing = true;
+  private takeover = false;
+  private deliveryMode: SteeringMode = "steer";
+  private stopConfirmation: string | undefined;
   private focusedState = true;
   private pasting = false;
   private pasteTail = "";
@@ -93,6 +97,7 @@ export class LiveAgentView {
     private done: (result: "back" | "main") => void,
     private nerdFontIcons = false,
     private loaderStyle: LoaderStyle = "circle",
+    takeControl = false,
   ) {
     this.scroll = new ScrollView(
       { render: () => this.content, invalidate() {} },
@@ -101,6 +106,7 @@ export class LiveAgentView {
     this.input.focused = true;
     this.input.onSubmit = (value) => void this.steer(value);
     void this.attach();
+    if (takeControl) void Promise.resolve().then(() => this.toggleTakeover());
   }
 
   get focused(): boolean {
@@ -109,7 +115,7 @@ export class LiveAgentView {
 
   set focused(value: boolean) {
     this.focusedState = value;
-    this.input.focused = value && this.editing;
+    this.input.focused = value && this.editing && !this.stopConfirmation;
   }
 
   private async steer(value: string): Promise<void> {
@@ -117,21 +123,123 @@ export class LiveAgentView {
     if (this.disposed || this.sending || !message.trim()) return;
     this.sending = true;
     this.steerFailed = false;
-    this.steerStatus = "Sending steering…";
+    const mode = this.deliveryMode;
+    const label = mode === "followUp" ? "Follow-up" : "Steering";
+    this.steerStatus = `Sending ${mode === "followUp" ? "follow-up" : "steering"}…`;
     this.host.requestRender();
     try {
       // Same root-scoped service as the Actions menu: queues a running turn or resumes a settled one.
-      await this.service.steer(this.path, message);
+      await this.service.steer(this.path, message, undefined, mode);
       if (this.disposed) return;
       if (this.input.getValue() === message) this.input.setValue("");
-      this.steerStatus = "Steering sent";
+      this.steerStatus = `${label} sent`;
     } catch (error) {
       if (this.disposed) return;
       this.steerFailed = true;
-      this.steerStatus = `Steering failed: ${error instanceof Error ? error.message : String(error)}`;
+      this.steerStatus = `${label} failed: ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       this.sending = false;
       if (!this.disposed) this.host.requestRender();
+    }
+  }
+
+  private controlFailure(error: unknown): void {
+    this.steerFailed = true;
+    this.steerStatus = `操作失败：${error instanceof Error ? error.message : String(error)}`;
+    this.host.requestRender();
+  }
+
+  private async control(action: () => ThreadView | Promise<ThreadView>, status: string): Promise<void> {
+    if (this.disposed || this.sending) return;
+    this.sending = true;
+    this.steerFailed = false;
+    this.steerStatus = `${status}…`;
+    this.host.requestRender();
+    try {
+      await action();
+      if (!this.disposed) this.steerStatus = status;
+    } catch (error) {
+      if (!this.disposed) this.controlFailure(error);
+    } finally {
+      this.sending = false;
+      if (!this.disposed) this.host.requestRender();
+    }
+  }
+
+  private releaseTakeover(notify: boolean): void {
+    if (!this.takeover) return;
+    this.service.releaseTakeover(this.path, { notify });
+    this.takeover = false;
+  }
+
+  private toggleTakeover(): void {
+    if (this.disposed || this.sending) return;
+    try {
+      if (this.takeover) this.releaseTakeover(true);
+      else {
+        this.service.acquireTakeover(this.path);
+        this.takeover = true;
+      }
+      this.steerFailed = false;
+      this.steerStatus = this.takeover ? "已进入接管" : "已退出接管";
+      this.host.requestRender();
+    } catch (error) {
+      this.controlFailure(error);
+    }
+  }
+
+  private leave(result: "back" | "main"): void {
+    try {
+      this.releaseTakeover(true);
+      this.done(result);
+    } catch (error) {
+      this.controlFailure(error);
+    }
+  }
+
+  private requestStop(): void {
+    if (this.sending) return;
+    try {
+      const state = this.service.get(this.path).state;
+      if (state !== "starting" && state !== "running") {
+        this.steerStatus = "仅可停止运行中的线程";
+        this.steerFailed = false;
+      } else {
+        const held = this.service.list().some(
+          (thread) => thread.takeover && isDescendant(thread.path, this.path),
+        );
+        this.stopConfirmation = "停止当前线程及运行中的后代？会话会保留。" +
+          (held ? "\n后代中的接管线程将无法恢复，直到恢复本线程。" : "");
+        this.input.focused = false;
+        this.steerFailed = false;
+        this.steerStatus = "确认停止";
+      }
+      this.host.requestRender();
+    } catch (error) {
+      this.controlFailure(error);
+    }
+  }
+
+  private cancelStop(): void {
+    this.stopConfirmation = undefined;
+    this.input.focused = this.focused && this.editing;
+    this.steerFailed = false;
+    this.steerStatus = "已取消停止";
+    this.host.requestRender();
+  }
+
+  private confirmStop(): void {
+    this.cancelStop();
+    try {
+      const state = this.service.get(this.path).state;
+      if (state !== "starting" && state !== "running") {
+        this.steerStatus = "线程已结束，已取消停止";
+        this.host.requestRender();
+        return;
+      }
+      void this.control(() => this.service.stop(this.path), "线程已停止，会话保留");
+    } catch (error) {
+      this.controlFailure(error);
     }
   }
 
@@ -225,6 +333,11 @@ export class LiveAgentView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    try {
+      this.releaseTakeover(false);
+    } catch {
+      // 线程可能已被 reap，销毁不能阻断导航收尾。
+    }
     ++this.attachment;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
@@ -239,9 +352,26 @@ export class LiveAgentView {
       this.editInput(data);
       return;
     }
-    if (matchesKey(data, Key.escape)) return this.done("back");
+    if (this.stopConfirmation) {
+      if (matchesKey(data, Key.enter) || data === "\n" || data === "y") this.confirmStop();
+      else if (
+        matchesKey(data, Key.escape) || data === "n" ||
+        matchesKey(data, Key.ctrl("q")) || matchesKey(data, Key.ctrl("c"))
+      ) this.cancelStop();
+      return;
+    }
+    if (matchesKey(data, Key.escape)) return this.leave("back");
     if (matchesKey(data, Key.ctrl("q")) || matchesKey(data, Key.ctrl("c")))
-      return this.done("main");
+      return this.leave("main");
+    if (
+      matchesKey(data, Key.alt("enter")) ||
+      (this.editing && matchesKey(data, Key.ctrl("t"))) ||
+      (!this.editing && data === "f")
+    ) {
+      this.deliveryMode = this.deliveryMode === "steer" ? "followUp" : "steer";
+      this.host.requestRender();
+      return;
+    }
     if (matchesKey(data, Key.tab)) {
       this.editing = !this.editing;
       this.input.focused = this.focused && this.editing;
@@ -261,6 +391,18 @@ export class LiveAgentView {
       this.scroll.scrollBy(Math.max(1, this.scroll.viewportHeight));
     else if (this.editing) {
       this.editInput(data);
+      return;
+    } else if (data === "T") {
+      this.toggleTakeover();
+      return;
+    } else if (data === "p") {
+      void this.control(() => this.service.requestPause(this.path), "已请求边界暂停");
+      return;
+    } else if (data === "x" || matchesKey(data, Key.ctrl("x"))) {
+      void this.control(() => this.service.interrupt(this.path), "已中断并暂停");
+      return;
+    } else if (data === "s") {
+      this.requestStop();
       return;
     } else if (data === "c") {
       this.viewport.showInherited = !this.viewport.showInherited;
@@ -531,7 +673,7 @@ export class LiveAgentView {
     const header = this.theme.fg(
       "accent",
       dialogText(
-        `${this.path} · ${agentTypeLabel(thread?.type ?? "agent", thread?.icon, this.nerdFontIcons, thread ? agentProgressIcon(thread, this.nerdFontIcons, Date.now(), true, this.loaderStyle) : undefined)} · ${thread?.state ?? "attaching"} — Watching — main continues`,
+        `${this.path} · ${agentTypeLabel(thread?.type ?? "agent", thread?.icon, this.nerdFontIcons, thread ? agentProgressIcon(thread, this.nerdFontIcons, Date.now(), true, this.loaderStyle) : undefined)} · ${thread?.state ?? "attaching"} · ${this.takeover ? "接管中" : "观察中"}`,
       ),
     );
     const body: string[] = [];
@@ -602,12 +744,20 @@ export class LiveAgentView {
     const visible = this.scroll
       .render(columns)
       .slice(this.scroll.scrollTop, this.scroll.scrollTop + bodyHeight);
+    if (this.stopConfirmation)
+      visible.splice(0, visible.length, ...wrapTextWithAnsi(text(this.stopConfirmation), inner)
+        .slice(0, bodyHeight).map((line) => ` ${this.theme.fg("warning", line)}`));
     while (visible.length < bodyHeight) visible.push("");
     this.saveViewport();
-    const footer = this.error
+    const footer = this.stopConfirmation
+      ? "Enter/y 确认 · Esc/n 取消 · Ctrl+C/Ctrl+Q 先取消"
+      : this.error
       ? "Ctrl+R Retry · Tab input/transcript · Esc tree · Ctrl+Q main"
-      : `${this.editing ? "Enter steer · Tab browse" : `Tab steer · Home/End scroll · c context · t view:${this.detail}`} · Esc tree · Ctrl+Q main · ↑↓/PgUp/PgDn scroll · ${this.viewport.follow ? "following" : "scrolled"}`;
-    const input = ` ${this.input.render(inner)[0]!}`;
+      : `${this.editing ? `Enter ${this.deliveryMode} · Alt+Enter/Ctrl+T 切换 · Tab browse` : `T ${this.takeover ? "退出接管" : "接管"} · p 暂停 · x/Ctrl+X 中断 · s 停止 · f ${this.deliveryMode} · t view:${this.detail} · Tab 输入 · c context · l follow`} · Esc tree · Ctrl+Q main · ↑↓/PgUp/PgDn scroll · ${this.viewport.follow ? "following" : "scrolled"}`;
+    const prompt = this.deliveryMode === "followUp" ? "FollowUp > " : "Steer > ";
+    const input = this.stopConfirmation
+      ? " 停止确认中，输入草稿已保留"
+      : ` ${prompt}${this.input.render(Math.max(0, inner - visibleWidth(prompt)))[0]!}`;
     const status = this.theme.fg(
       this.steerStatus ? (this.steerFailed ? "error" : "muted") : this.error ? "error" : "muted",
       dialogText(

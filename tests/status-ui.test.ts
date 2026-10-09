@@ -158,12 +158,16 @@ function treeTitle(lines: string[]) {
 }
 
 /** Drives showAgentTree through a fake DialogSession host, recording each mounted StatusDialog. */
-function launchTree(list: () => ThreadView[], selectedPath?: string, rows = 16) {
+function launchTree(list: () => ThreadView[], selectedPath?: string, rows = 16,
+  options: { direct?: "watch" | "takeover" } = {}) {
   const mounted: Array<StatusDialog | LiveAgentView> = [];
   const selectTitles: string[] = [];
   const steers: Array<{ path: string; message: string }> = [];
+  const held = new Set<string>();
+  const releases: boolean[] = [];
   let opens = 0;
   let renders = 0;
+  let rejectHost = (_error: Error) => {};
   let releaseSelect = (_value: string | undefined) => {};
   let markSelected = () => {};
   const selectReady = new Promise<void>((resolve) => {
@@ -182,7 +186,8 @@ function launchTree(list: () => ThreadView[], selectedPath?: string, rows = 16) 
       opens++;
       assert.equal(options.overlay, true);
       assert.equal(options.overlayOptions.width, "100%");
-      return new Promise<void>((resolve) => {
+      return new Promise<void>((resolve, reject) => {
+        rejectHost = reject;
         session = factory(
           {
             requestRender() {
@@ -202,6 +207,13 @@ function launchTree(list: () => ThreadView[], selectedPath?: string, rows = 16) 
     },
   });
   const threads = service(list);
+  threads.acquireTakeover = (path) => { held.add(path); return threads.get(path); };
+  threads.releaseTakeover = (path, { notify = true } = {}) => {
+    held.delete(path); releases.push(notify); return threads.get(path);
+  };
+  threads.requestPause = (path) => threads.get(path);
+  threads.interrupt = async (path) => threads.get(path);
+  threads.stop = async (path) => threads.get(path);
   threads.steer = async (path, message) => {
     steers.push({ path, message: message! });
     return threads.get(path);
@@ -218,10 +230,17 @@ function launchTree(list: () => ThreadView[], selectedPath?: string, rows = 16) 
     },
     unsubscribe() {},
   });
-  const done = showAgentTree(ctx, threads, selectedPath);
+  const controller = options.direct ? new AgentNavigationController() : undefined;
+  const done = controller
+    ? controller.open(ctx, threads, selectedPath, false, "circle", options)
+    : showAgentTree(ctx, threads, selectedPath);
   return {
     mounted,
     steers,
+    held,
+    releases,
+    controller,
+    rejectHost: (error: Error) => rejectHost(error),
     selectTitles,
     selectReady,
     done,
@@ -740,6 +759,98 @@ test("showAgentTree clears the refresh timer on dispose, close, and open failure
   }
 });
 
+test("direct watch 跳过树，Esc 回树后 a 再进入实时视图", async () => {
+  const path = "/root/检查";
+  const tree = launchTree(() => [thread(path)], path, 16, { direct: "watch" });
+  try {
+    const view = await until(() => tree.mounted[0], "直接实时视图");
+    assert.ok(view instanceof LiveAgentView);
+    assert.match(plain(view.render(100)), /观察中/);
+    assert.equal(tree.held.size, 0);
+    view.handleInput("\t");
+    view.handleInput("T");
+    assert.equal(tree.held.has(path), true);
+    view.handleInput(ESC);
+    const dialog = await until(() => tree.mounted[1], "返回线程树");
+    assert.ok(dialog instanceof StatusDialog);
+    assert.equal(tree.held.size, 0);
+    assert.deepEqual(tree.releases, [true]);
+    dialog.handleInput("a");
+    const next = await until(() => tree.mounted[2], "a 进入实时视图");
+    assert.ok(next instanceof LiveAgentView);
+    for (const width of [20, 40, 100])
+      for (const line of next.render(width)) assert.equal(visibleWidth(line), width);
+    next.handleInput("\x11");
+    await tree.done;
+    assert.equal(tree.opens, 1);
+  } finally { await tree.close(); }
+});
+
+test("Actions 接管进入同一实时视图，主动退出释放锁", async () => {
+  const path = "/root/a";
+  const tree = launchTree(() => [thread(path)], path);
+  try {
+    const dialog = await until(() => tree.mounted[0], "树");
+    dialog.handleInput("i");
+    const menu = await until(() => tree.mounted[1], "Actions");
+    assert.match(plain(menu.render(100)), /接管/);
+    menu.handleInput("\x1b[F");
+    menu.handleInput("\x1b[A");
+    menu.handleInput(ENTER);
+    const view = await until(() => tree.mounted[2], "接管视图");
+    assert.ok(view instanceof LiveAgentView);
+    await until(() => tree.held.has(path) || undefined, "视图持有接管");
+    assert.match(plain(view.render(100)), /接管中/);
+    assert.equal(tree.opens, 1);
+    view.handleInput("\x11");
+    await tree.done;
+    view.dispose();
+    assert.deepEqual(tree.releases, [true]);
+  } finally { await tree.close(); }
+});
+
+test("controller 外部关闭和宿主挂载失败都静默释放接管", async () => {
+  for (const failure of [false, true]) {
+    const path = "/root/a";
+    const tree = launchTree(() => [thread(path)], path, 16, { direct: "takeover" });
+    const view = await until(() => tree.mounted[0], "接管视图");
+    await until(() => tree.held.has(path) || undefined, "接管已持有");
+    if (failure) {
+      const rejected = assert.rejects(tree.done, /mount failed/);
+      tree.rejectHost(new Error("mount failed"));
+      await rejected;
+    } else {
+      tree.controller!.close();
+      await tree.done;
+    }
+    view.dispose();
+    assert.equal(tree.held.size, 0);
+    assert.deepEqual(tree.releases, [false]);
+  }
+});
+
+test("导航内确认或取消不重新挂载实时视图，也不提前释放锁", async () => {
+  const path = "/root/a";
+  const tree = launchTree(() => [thread(path)], path, 16, { direct: "takeover" });
+  try {
+    const view = await until(() => tree.mounted[0], "接管视图");
+    await until(() => tree.held.has(path) || undefined, "接管已持有");
+    view.handleInput("\t");
+    view.handleInput("s");
+    view.handleInput(ESC);
+    view.handleInput("s");
+    view.handleInput("y");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(tree.mounted.length, 1);
+    assert.equal(tree.mounted[0], view);
+    assert.equal(tree.held.has(path), true);
+    assert.deepEqual(tree.releases, []);
+    view.handleInput("\x11");
+    await tree.done;
+    assert.deepEqual(tree.releases, [true]);
+  } finally { await tree.close(); }
+});
+
 test("navigation root Enter closes with no execution effect; empty tree has a useful hint", async () => {
   const tree = launchTree(() => []);
   const dialog = await until(() => tree.mounted[0], "empty tree");
@@ -900,7 +1011,10 @@ test("i Actions retains existing operations in the same overlay and saves folds 
         "View output",
         "View transcript",
         "Send input / resume",
+        "暂停",
+        "中断",
         "Stop",
+        "接管",
         "Children",
         "Back",
       ]);
