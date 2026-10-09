@@ -676,7 +676,7 @@ test("scoped observation attaches while starting, persists no deltas, and dispos
   await manager.shutdown();
   assert.equal(detached, 2, "shutdown detaches before disposing the driver");
   const count = updates.length;
-  channel.accept({ type: "agent_settled" });
+  channel.accept({ type: "agent_settled", aborted: false });
   assert.equal(updates.length, count);
   await assert.rejects(
     manager.scope("/root").observeTranscript!("child", () => {}),

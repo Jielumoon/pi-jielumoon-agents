@@ -401,6 +401,7 @@ class RecordingTerminal implements Terminal {
   }
   setTitle(): void {}
   setProgress(): void {}
+  setProgramStatus(): void {}
 }
 
 /** Mimics pi's ctx.ui.custom: overlays are shown on the TUI; others take focus until done. */

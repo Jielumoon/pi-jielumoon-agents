@@ -49,7 +49,7 @@ test("atomic mid-stream snapshots reconcile final messages without duplicate row
   assert.ok(updates.at(-1)!.revision > observation.snapshot.revision);
   observation.unsubscribe();
   const count = updates.length;
-  channel.accept({ type: "agent_settled" });
+  channel.accept({ type: "agent_settled", aborted: false });
   assert.equal(updates.length, count);
   channel.dispose();
   assert.throws(() => channel.observe(() => {}), /disposed/);
@@ -108,7 +108,7 @@ test("parallel tools retain arguments and partial/final output until committed",
     ["b"],
   );
   assert.equal(latest.messages.length, 1);
-  channel.accept({ type: "agent_settled" });
+  channel.accept({ type: "agent_settled", aborted: false });
   assert.equal(channel.observe(() => {}).snapshot.tools.length, 0);
   channel.dispose();
 });
@@ -182,13 +182,13 @@ test("duplicate listener registrations have independent unsubscribe handles", ()
   const listener = () => calls++;
   const first = channel.observe(listener);
   const second = channel.observe(listener);
-  channel.accept({ type: "agent_settled" });
+  channel.accept({ type: "agent_settled", aborted: false });
   assert.equal(calls, 2);
   first.unsubscribe();
-  channel.accept({ type: "agent_settled" });
+  channel.accept({ type: "agent_settled", aborted: false });
   assert.equal(calls, 3);
   second.unsubscribe();
-  channel.accept({ type: "agent_settled" });
+  channel.accept({ type: "agent_settled", aborted: false });
   assert.equal(calls, 3);
   channel.dispose();
 });

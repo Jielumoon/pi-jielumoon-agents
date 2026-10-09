@@ -804,6 +804,7 @@ test("real alt-screen input cannot stack host search while navigation owns the o
     clearScreen() {},
     setTitle() {},
     setProgress() {},
+    setProgramStatus() {},
   };
   class Renderer extends TuiAltScreen {
     override showOverlay(component: Component, options?: OverlayOptions) {

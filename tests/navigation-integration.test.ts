@@ -32,6 +32,7 @@ class FakeTerminal implements Terminal {
   clearScreen() {}
   setTitle() {}
   setProgress() {}
+  setProgramStatus() {}
 }
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 const thread = (state: ThreadView["state"], path = "/root/worker"): ThreadView => ({

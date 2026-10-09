@@ -24,7 +24,7 @@ class FakeTerminal implements Terminal {
   columns = 80; rows = 24; kittyProtocolActive = false;
   start() {} stop() {} async drainInput() {} write() {} moveBy() {}
   hideCursor() {} showCursor() {} clearLine() {} clearFromCursor() {}
-  clearScreen() {} setTitle() {} setProgress() {}
+  clearScreen() {} setTitle() {} setProgress() {} setProgramStatus() {}
 }
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 function setup(bindings: KeybindingsConfig = {}, options: Partial<AgentNavigationEditorOptions> = {}) {

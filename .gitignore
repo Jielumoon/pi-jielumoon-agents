@@ -6,8 +6,5 @@ coverage/
 # Local investigation and implementation plans
 /.agents/plans/
 
-# Local subagent harness settings (not agent type definitions)
-.pi/subagents.json
-
-# Keep this plugin's settings global, not committed per project
-/.pi/agent/subagent-manager/settings.json
+# 本地 pi 会话、任务日志和设置
+/.pi/
