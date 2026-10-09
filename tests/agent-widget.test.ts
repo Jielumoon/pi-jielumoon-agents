@@ -838,7 +838,7 @@ test("minimal widget resolves live themes without allocating elapsed-time timers
   component.dispose();
 });
 
-test("未指定风格时 updateWidget 走 jielumoon：宽屏分组两列、窄屏单列，接管徽标和状态尾巴保留", () => {
+test("未指定风格时 updateWidget 走 jielumoon：宽屏分组两列、窄屏单列，接管徽标和状态尾巴保留", (t) => {
   let content: unknown;
   const statuses = new Map<string, string | undefined>();
   const ctx = {
@@ -857,26 +857,31 @@ test("未指定风格时 updateWidget 走 jielumoon：宽屏分组两列、窄�
     thread("/root/b/work"),
   ]);
   assert.equal(typeof content, "function");
+  const interval = t.mock.method(globalThis, "setInterval");
   const widget = (content as (tui: { requestRender(): void }) => {
     render(width: number): string[];
-    dispose(): void;
+    dispose?(): void;
   })({ requestRender() {} });
   try {
     const wide = plain(widget.render(120));
     const narrow = plain(widget.render(60));
-    // 含运行中线程的分组排在前。
-    assert.match(wide[0]!, /^\/root\/b\s+\/root\/a\s*$/, "宽屏两个分组并排");
-    assert.equal(narrow[0]!.trim(), "/root/b");
-    assert.ok(narrow.findIndex((line) => line.trim() === "/root/a") > 1, "窄屏第二组另起一行");
+    // 含运行中线程的分组排在前；标题是「子代理 + 父线程名」。
+    assert.match(wide[0]!, /^子代理 b\s+子代理 a\s*$/, "宽屏两个分组并排");
+    assert.equal(narrow[0]!.trim(), "子代理 b");
+    assert.ok(narrow.findIndex((line) => line.trim() === "子代理 a") > 1, "窄屏第二组另起一行");
     assert.ok(narrow.length > wide.length, "窄屏单列堆叠");
     for (const lines of [wide, narrow, plain(widget.render(24))]) {
       const held = lines.find((line) => line.includes("已暂停"));
       assert.ok(held, lines.join("\n"));
       assert.match(held!, /接管 已暂停/);
     }
+    assert.ok(wide.some((line) => /● 1\. work\s+运行中/.test(line)), wide.join("\n"));
     assert.ok(!wide.join("\n").includes("Agents"));
+    // 静态符号：不挂动画定时器，也就不需要 dispose。
+    assert.equal(interval.mock.callCount(), 0);
+    assert.equal(widget.dispose, undefined);
   } finally {
-    widget.dispose();
+    interval.mock.restore();
   }
-  assert.match(statuses.get("jielumoon-agents")!, /1 运行中.*1 已暂停/);
+  assert.equal(statuses.get("jielumoon-agents"), "子代理 1 运行中 · 1 暂停 · 1 接管");
 });

@@ -41,7 +41,7 @@ import {
 } from "./dialog.ts";
 import { getModelPreferences } from "../prefs/models.ts";
 import type { LoaderStyle, WidgetMode, WidgetStyle } from "../prefs/settings.ts";
-import { formatThreadStatus, renderThreadWidget, threadState } from "./jl/renderers.ts";
+import { formatThreadStatus, isActiveThread, renderThreadWidget, threadState } from "./jl/renderers.ts";
 import { pagedSelect } from "./jl/paged-select.ts";
 import { AGENT_PROGRESS_INTERVAL, agentProgressIcon, isAgentLoaderGlyph } from "./agent-loader.ts";
 export { AGENT_PROGRESS_INTERVAL, agentProgressIcon } from "./agent-loader.ts";
@@ -449,21 +449,6 @@ export function publishThreadStatus(ctx: ExtensionContext, value: string | undef
   else publishedThreadStatus.add(ui);
 }
 
-/**
- * 状态行在事件管线里同步计算：Pi 的全局主题在 initTheme() 之前访问会抛错，
- * 这里不能让它中断 onEvent（否则费用汇总和 delivery 会被跳过）。RPC 的状态行只发纯文本。
- */
-function statusTheme(ctx: ExtensionContext): Pick<Theme, "fg"> | undefined {
-  if (ctx.mode === "rpc") return undefined;
-  try {
-    const theme = ctx.ui.theme;
-    theme.fg("dim", "");
-    return theme;
-  } catch {
-    return undefined;
-  }
-}
-
 export function updateWidget(
   ctx: ExtensionContext,
   threads: ThreadView[],
@@ -474,18 +459,18 @@ export function updateWidget(
   limits: WidgetLimits = { widgetStyle: "jielumoon" },
 ): void {
   if (!ctx.hasUI) return;
-  const jielumoon = limits.widgetStyle === "jielumoon";
-  publishThreadStatus(ctx, jielumoon ? formatThreadStatus(threads, statusTheme(ctx)) : undefined);
+  if (limits.widgetStyle === "jielumoon") {
+    updateJielumoonWidget(ctx, threads, mode, nerdFontIcons);
+    return;
+  }
+  publishThreadStatus(ctx, undefined);
   if (!threads.some((thread) => thread.path !== "/root")) {
     ctx.ui.setWidget("pi-subagent", undefined, AGENT_WIDGET_PLACEMENT);
     return;
   }
   // Retain the tree while either the main turn or any subagent is still active.
   const settled = rootTurnEnded && !threads.some(isLive);
-  const minimal = mode === "minimal" || settled;
-  const render: typeof renderAgentTree = jielumoon
-    ? (views, width, theme, options) => renderThreadWidget(views, width, theme, { ...options, minimal })
-    : minimal ? renderAgentSummary : renderAgentTree;
+  const render = mode === "minimal" || settled ? renderAgentSummary : renderAgentTree;
   // RPC hosts accept string widgets only; a component factory is ignored.
   if (ctx.mode === "rpc") {
     ctx.ui.setWidget(
@@ -508,7 +493,7 @@ export function updateWidget(
       if (snapshot.some(isLive) && (mode === "full" || nerdFontIcons)) {
         timer = setInterval(
           () => tui.requestRender(),
-          jielumoon || nerdFontIcons ? AGENT_PROGRESS_INTERVAL : 1000,
+          nerdFontIcons ? AGENT_PROGRESS_INTERVAL : 1000,
         );
         timer.unref();
       }
@@ -526,6 +511,39 @@ export function updateWidget(
         },
       };
     },
+    AGENT_WIDGET_PLACEMENT,
+  );
+}
+
+/**
+ * jielumoon 风格（对齐 pi-jielumoon-subagents）：只有活跃线程时才有 widget 和状态行，
+ * 全部结束即清空；收起（minimal）时只保留状态行。静态符号，不跑动画定时器，
+ * 每次线程事件由调用方重新发布快照。
+ */
+function updateJielumoonWidget(
+  ctx: ExtensionContext,
+  threads: ThreadView[],
+  mode: WidgetMode,
+  nerdFontIcons: boolean,
+): void {
+  publishThreadStatus(ctx, formatThreadStatus(threads));
+  if (mode === "minimal" || !threads.some(isActiveThread)) {
+    ctx.ui.setWidget("pi-subagent", undefined, AGENT_WIDGET_PLACEMENT);
+    return;
+  }
+  if (ctx.mode === "rpc") {
+    // RPC 只接受字符串 widget，且不带颜色。
+    ctx.ui.setWidget("pi-subagent", renderThreadWidget(threads, 80, undefined, { nerdFontIcons }),
+      AGENT_WIDGET_PLACEMENT);
+    return;
+  }
+  const snapshot = threads.map((thread) => ({ ...thread }));
+  ctx.ui.setWidget(
+    "pi-subagent",
+    () => ({
+      render: (width: number) => renderThreadWidget(snapshot, width, ctx.ui.theme, { nerdFontIcons }),
+      invalidate: () => {},
+    }),
     AGENT_WIDGET_PLACEMENT,
   );
 }

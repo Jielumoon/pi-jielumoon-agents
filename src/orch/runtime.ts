@@ -39,6 +39,7 @@ import {
   type DriverOptions,
   type ThinkingLevel,
   type ThreadOrigin,
+  type ThreadView,
 } from "../types.ts";
 
 const BUILTINS = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
@@ -103,6 +104,32 @@ function ownershipFromTranscript(content: string): ThreadOwnership | undefined {
     return { rootId, threadPath };
   }
   return undefined;
+}
+
+/** 删除要求比恢复更严：仅当前主会话拥有、且真实路径仍在其会话目录中的 JSONL。 */
+export async function resolveReapSessionFile(
+  ctx: Pick<ExtensionContext, "sessionManager">,
+  thread: Pick<ThreadView, "path" | "sessionFile">,
+): Promise<string | undefined> {
+  const parent = ctx.sessionManager.getSessionFile();
+  if (!parent || !thread.sessionFile || thread.path === "/root") return undefined;
+  const [directory, rootFile, file] = await Promise.all([
+    tryRealpath(ctx.sessionManager.getSessionDir()), tryRealpath(parent), tryRealpath(thread.sessionFile),
+  ]);
+  if (!directory || !rootFile || !file || file === rootFile || !isJsonlWithin(directory, file)) return undefined;
+  const content = await readFile(file, "utf8");
+  const ownership = ownershipFromTranscript(content);
+  if (!ownership || ownership.rootId !== ctx.sessionManager.getSessionId() || ownership.threadPath !== thread.path) return undefined;
+  let header: unknown;
+  try {
+    header = JSON.parse(content.split("\n", 1)[0]!);
+  } catch {
+    return undefined;
+  }
+  if (!header || typeof header !== "object") return undefined;
+  const { type, parentSession } = header as { type?: unknown; parentSession?: unknown };
+  if (type !== "session" || typeof parentSession !== "string" || await tryRealpath(parentSession) !== rootFile) return undefined;
+  return file;
 }
 
 /** Orchestrator file for /root and independent roots; nested parents supply their own file. */

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import { buildSessionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { fuzzyFilter } from "@earendil-works/pi-tui";
@@ -19,11 +20,12 @@ import {
   type AgentNavigationEditorOptions,
   type AgentNavigationHandle,
 } from "./ui/agent-navigation-editor.ts";
-import { createDriverFactory } from "./orch/runtime.ts";
+import { createDriverFactory, resolveReapSessionFile } from "./orch/runtime.ts";
 import { createInheritedToolSource } from "./orch/inherited-tools.ts";
 import { subagentPrompt } from "./orch/prompt.ts";
 import { agentTools } from "./orch/tools.ts";
 import { editAgentTypes, publishThreadStatus, updateWidget } from "./ui/ui.ts";
+import { isActiveThread } from "./ui/jl/renderers.ts";
 import { canOpenDialog, dialogMenu, dialogText } from "./ui/dialog.ts";
 import type { SavedThread, ThreadEvent, ThreadView } from "./types.ts";
 import { COST_ENTRY, CostLedger } from "./orch/cost-ledger.ts";
@@ -171,11 +173,14 @@ export default function piSubagent(pi: ExtensionAPI): void {
           context?.mode === "tui" &&
           limits.subagentMode !== "off" &&
           !navigation.isOpen &&
-          !widgetCollapsed &&
           limits.widgetMode === "full" &&
-          widgetThreads().some((thread) => thread.path !== "/root"),
+          (limits.widgetStyle === "jielumoon"
+            // jielumoon：→ 在收起／展开之间切换；展开时只有活跃线程才有 widget 可收。
+            ? widgetCollapsed || widgetThreads().some(isActiveThread)
+            // 上游：只能收起，重新开始会话才恢复。
+            : !widgetCollapsed && widgetThreads().some((thread) => thread.path !== "/root")),
         collapseWidget: () => {
-          widgetCollapsed = true;
+          widgetCollapsed = limits.widgetStyle === "jielumoon" ? !widgetCollapsed : true;
           if (context) refreshWidget(context);
         },
         onError: (error) =>
@@ -534,8 +539,11 @@ export default function piSubagent(pi: ExtensionAPI): void {
     // final-recap turns still belong to that task and keep its results visible.
     if (manager && !summaryRunning) {
       for (const thread of manager.list()) {
-        if (thread.state !== "starting" && thread.state !== "running")
-          hiddenWidgetThreads.add(thread.path);
+        if (thread.state === "starting" || thread.state === "running") continue;
+        // jielumoon：用户接管或暂停的线程要一直看得见。
+        if (limits.widgetStyle === "jielumoon" && (thread.state === "paused" || thread.takeover))
+          continue;
+        hiddenWidgetThreads.add(thread.path);
       }
     }
     rootTurnEnded = false;
@@ -754,7 +762,20 @@ export default function piSubagent(pi: ExtensionAPI): void {
         }
         if (!canOpenDialog(ctx)) return;
         closeNavigation();
-        const warning = `${candidates.length} completed agent${candidates.length === 1 ? "" : "s"} will be reaped.\nYou will not be able to resume them anymore.`;
+        const snapshots = new Map(candidates.map((path) => [path, current.get(path)]));
+        const files = new Map<string, string>();
+        const failures = new Map<string, string>();
+        for (const [path, thread] of snapshots) {
+          if (!thread) continue;
+          try {
+            const file = await resolveReapSessionFile(ctx, thread);
+            if (file) files.set(path, file);
+          } catch (error) {
+            failures.set(path, dialogText(error instanceof Error ? error.message : String(error)));
+          }
+        }
+        if (manager !== current) return;
+        const warning = `将回收 ${candidates.length} 个已结束的子代理。\n会删除 ${files.size} 个会话文件。\n回收后不能再恢复这些子代理。`;
         const choice = await dialogMenu(
           ctx,
           "Reap completed agents?",
@@ -768,11 +789,30 @@ export default function piSubagent(pi: ExtensionAPI): void {
         const reaped = current.reap(candidates);
         persist();
         refreshWidget(ctx);
+        let deleted = 0;
+        for (const path of reaped) {
+          const thread = snapshots.get(path);
+          const planned = files.get(path);
+          if (!thread || !planned || manager !== current) continue;
+          try {
+            const file = await resolveReapSessionFile(ctx, thread);
+            if (file !== planned || manager !== current) continue;
+            await fs.unlink(file);
+            deleted++;
+          } catch (error) {
+            failures.set(path, dialogText(error instanceof Error ? error.message : String(error)));
+          }
+        }
         ctx.ui.notify(
           reaped.length
-            ? `Reaped ${reaped.length} completed agent(s); their sessions can no longer be resumed.`
+            ? `已回收 ${reaped.length} 个子代理，删除 ${deleted} 个会话文件；这些子代理不能再恢复。`
             : "No completed agents eligible for reaping.",
           "info",
+        );
+        const failed = reaped.filter((path) => failures.has(path));
+        if (failed.length) ctx.ui.notify(
+          `会话文件删除失败，注册记录已回收：\n${failed.map((path) => `${path}: ${failures.get(path)}`).join("\n")}`,
+          "warning",
         );
       } else if (command === "attach") {
         if (!canOpenDialog(ctx)) return;

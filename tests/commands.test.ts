@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -110,7 +111,7 @@ const SUBCOMMANDS = ["tree", "attach", "settings", "types", "import", "reload", 
   label: value,
 }));
 
-function seedThreads(ctx: ExtensionCommandContext, paths: string[]) {
+function seedThreads(ctx: ExtensionCommandContext, paths: string[], states: Record<string, string> = {}, sessionFiles: Record<string, string> = {}) {
   (ctx.sessionManager as SessionManager).appendCustomEntry("pi-subagent:registry:v1", {
     version: 1,
     rootSessionId: ctx.sessionManager.getSessionId(),
@@ -120,10 +121,11 @@ function seedThreads(ctx: ExtensionCommandContext, paths: string[]) {
         parent: path.slice(0, path.lastIndexOf("/")),
         owner: path,
         type: "worker",
-        state: "completed",
+        state: states[path] ?? "completed",
         task: "task",
         status: "done",
         createdAt: 1,
+        ...(sessionFiles[path] ? { sessionFile: sessionFiles[path] } : {}),
       },
       definition: { name: "worker", description: "test", systemPrompt: "child prompt" },
       inherited: [],
@@ -183,7 +185,7 @@ test("root turn lifecycle collapses the settled preview without losing the agent
   }, { widgetStyle: "default" }); // 上游默认风格的回归；jielumoon 版见下一条。
 });
 
-test("未配置时默认 jielumoon：根轮次结束折叠为中文摘要，状态行独立发布并在关闭时清理", async () => {
+test("未配置时默认 jielumoon：只剩已完成线程时不显示 widget 和状态行，有暂停线程时连同兄弟显示，关闭时清理", async () => {
   await withCommands(async ({ ctx, hooks, widgets }) => {
     const statuses = new Map<string, string>();
     (ctx.ui as { setStatus(key: string, value: string | undefined): void }).setStatus = (key, value) => {
@@ -196,16 +198,26 @@ test("未配置时默认 jielumoon：根轮次结束折叠为中文摘要，状�
     const preview = () => {
       if (widgets.at(-1) === undefined) return [];
       const component = (widgets.at(-1) as Function)({ requestRender() {} });
-      const lines = component.render(100) as string[];
-      component.dispose();
-      return lines;
+      return component.render(100) as string[];
     };
+    assert.deepEqual(preview(), [], "没有活跃线程时不挡视线");
+    assert.equal(statuses.has(THREAD_STATUS_KEY), false);
+
+    // 恢复出一个暂停线程：它所在分组显示，同组已完成的兄弟照常列出。
+    seedThreads(ctx, ["/root/done", "/root/held"], { "/root/held": "paused" });
+    await hooks.get("session_tree")!({}, ctx);
     const full = preview().join("\n");
-    assert.match(full, /└─ ✓ 1\. \/root\/done\s+已完成/);
+    assert.match(full, /^子代理 主线程/);
+    assert.match(full, /Ⅱ \d\. held\s+已暂停/);
+    assert.match(full, /✓ \d\. done\s+\d+\.\ds/, "已完成显示耗时");
     assert.doesNotMatch(full, /Agents/);
-    assert.equal(statuses.get(THREAD_STATUS_KEY), "子代理 1 已完成");
+    assert.equal(statuses.get(THREAD_STATUS_KEY), "子代理 1 暂停");
+    // 根轮次结束不影响 jielumoon：只看有没有活跃线程。
     await hooks.get("agent_end")!({}, ctx);
-    assert.deepEqual(preview().map((line) => line.trimEnd()), ["子代理 1 已完成"]);
+    assert.equal(preview().join("\n"), full);
+    // 新一轮不会把用户暂停的线程藏起来。
+    await hooks.get("agent_start")!({}, ctx);
+    assert.match(preview().join("\n"), /held/);
     await hooks.get("session_shutdown")!({}, ctx);
     assert.equal(statuses.has(THREAD_STATUS_KEY), false, "关闭会话不留下过期状态行");
   });
@@ -411,9 +423,9 @@ test("agents reap persists removals, refreshes the widget, and completes by name
     const before = widgets.length;
     replies.push("confirm");
     await command.handler("reap", ctx);
-    assert.match(notifications.at(-1)!, /Reaped 2 completed agent/);
-    assert.match(renders.flat().join("\n"), /2 completed agents will be reaped/);
-    assert.match(renders.flat().join("\n"), /You will not be able to resume them anymore/);
+    assert.match(notifications.at(-1)!, /已回收 2 个子代理/);
+    assert.match(renders.flat().join("\n"), /将回收 2 个已结束的子代理/);
+    assert.match(renders.flat().join("\n"), /回收后不能再恢复/);
     assert.ok(widgets.length > before);
     assert.equal(command.getArgumentCompletions("tree /root/old"), null);
     await hooks.get("session_tree")!({}, ctx);
@@ -429,11 +441,11 @@ test("agents reap cancel and dismiss preserve completed sessions", async () => {
     for (const reply of ["cancel", undefined]) {
       replies.push(reply);
       await command.handler("reap", ctx);
-      assert.match(renders.flat().join("\n"), /1 completed agent will be reaped/);
+      assert.match(renders.flat().join("\n"), /将回收 1 个已结束的子代理/);
       assert.deepEqual(command.getArgumentCompletions("tree /root/old"), [
         { value: "tree /root/old", label: "/root/old" },
       ]);
-      assert.equal(notifications.some((message) => message.startsWith("Reaped")), false);
+      assert.equal(notifications.some((message) => message.startsWith("已回收")), false);
       await hooks.get("session_tree")!({}, ctx);
     }
   });
@@ -444,6 +456,136 @@ test("agents reap without completed agents opens no confirmation", async () => {
     await command.handler("reap", ctx);
     assert.match(notifications.at(-1)!, /No completed agents eligible/);
     assert.equal(renders.length, 0);
+  });
+});
+
+test("回收删除当前会话拥有的子 JSONL，确认框给出文件数量", async (t) => {
+  await withCommands(async ({ command, ctx, hooks, cwd, renders, replies }) => {
+    const directory = join(cwd, "sessions");
+    mkdirSync(directory);
+    const rootFile = join(directory, "root.jsonl");
+    writeFileSync(rootFile, JSON.stringify({ type: "session", id: ctx.sessionManager.getSessionId() }) + "\n");
+    t.mock.method(ctx.sessionManager, "getSessionDir", () => directory);
+    t.mock.method(ctx.sessionManager, "getSessionFile", () => rootFile);
+    const childFile = join(directory, "child.jsonl");
+    writeFileSync(childFile, [
+      { type: "session", id: "child", parentSession: rootFile },
+      { type: "custom", customType: "pi-subagent:thread:v1", data: {
+        rootId: ctx.sessionManager.getSessionId(), threadPath: "/root/old",
+      } },
+    ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    seedThreads(ctx, ["/root/old"], {}, { "/root/old": childFile });
+    await hooks.get("session_tree")!({}, ctx);
+    replies.push("confirm");
+    await command.handler("reap", ctx);
+    assert.equal(existsSync(childFile), false);
+    assert.equal(existsSync(rootFile), true);
+    assert.match(renders.flat().join("\n"), /会删除 1 个会话文件/);
+    assert.equal(command.getArgumentCompletions("tree /root/old"), null);
+  });
+});
+
+test("确认期间 ownership 改动后保留文件，注册记录仍正常回收", async (t) => {
+  await withCommands(async ({ command, ctx, hooks, cwd, replies, renders }) => {
+    const directory = join(cwd, "sessions");
+    mkdirSync(directory);
+    const rootFile = join(directory, "root.jsonl");
+    writeFileSync(rootFile, "{}\n");
+    t.mock.method(ctx.sessionManager, "getSessionDir", () => directory);
+    t.mock.method(ctx.sessionManager, "getSessionFile", () => rootFile);
+    const childFile = join(directory, "child.jsonl");
+    const writeChild = (rootId: string) => writeFileSync(childFile, [
+      { type: "session", id: "child", parentSession: rootFile },
+      { type: "custom", customType: "pi-subagent:thread:v1", data: { rootId, threadPath: "/root/old" } },
+    ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    writeChild(ctx.sessionManager.getSessionId());
+    seedThreads(ctx, ["/root/old"], {}, { "/root/old": childFile });
+    await hooks.get("session_tree")!({}, ctx);
+    const custom = ctx.ui.custom;
+    t.mock.method(ctx.ui, "custom", async (...args: Parameters<typeof custom>) => {
+      const choice = await custom(...args);
+      writeChild("other-root");
+      return choice;
+    });
+    replies.push("confirm");
+    await command.handler("reap", ctx);
+    assert.match(renders.flat().join("\n"), /会删除 1 个会话文件/);
+    assert.equal(existsSync(childFile), true);
+    assert.equal(command.getArgumentCompletions("tree /root/old"), null);
+  });
+});
+
+test("回收保留目录外、外指符号链接及 ownership 或 parentSession 不属于当前会话的文件", async (t) => {
+  await withCommands(async ({ command, ctx, hooks, cwd, replies, renders }) => {
+    const directory = join(cwd, "sessions");
+    mkdirSync(directory);
+    const rootFile = join(directory, "root.jsonl");
+    writeFileSync(rootFile, JSON.stringify({ type: "session", id: ctx.sessionManager.getSessionId() }) + "\n");
+    t.mock.method(ctx.sessionManager, "getSessionDir", () => directory);
+    t.mock.method(ctx.sessionManager, "getSessionFile", () => rootFile);
+    const otherRoot = join(directory, "other-root.jsonl");
+    writeFileSync(otherRoot, "{}\n");
+    const files: Record<string, string> = {};
+    for (const [name, rootId, markerPath, parent, marked] of [
+      ["foreign-root", "other-root", "/root/foreign-root", rootFile, true],
+      ["foreign-thread", ctx.sessionManager.getSessionId(), "/root/other", rootFile, true],
+      ["unmarked", ctx.sessionManager.getSessionId(), "/root/unmarked", rootFile, false],
+      ["other-parent", ctx.sessionManager.getSessionId(), "/root/other-parent", otherRoot, true],
+      ["outside", ctx.sessionManager.getSessionId(), "/root/outside", rootFile, true],
+    ] as const) {
+      const file = join(name === "outside" ? cwd : directory, `${name}.jsonl`);
+      writeFileSync(file, [
+        { type: "session", id: name, parentSession: parent },
+        ...(marked ? [{ type: "custom", customType: "pi-subagent:thread:v1", data: { rootId, threadPath: markerPath } }] : []),
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+      files[`/root/${name}`] = file;
+    }
+    const linked = join(directory, "linked.jsonl");
+    symlinkSync(files["/root/outside"]!, linked);
+    files["/root/linked"] = linked;
+    seedThreads(ctx, Object.keys(files), {}, files);
+    await hooks.get("session_tree")!({}, ctx);
+    replies.push("confirm");
+    await command.handler("reap", ctx);
+    assert.ok(Object.values(files).every(existsSync));
+    assert.ok(existsSync(rootFile) && existsSync(otherRoot));
+    assert.equal(command.getArgumentCompletions("tree /root/outside"), null);
+    assert.match(renders.flat().join("\n"), /会删除 0 个会话文件/);
+  });
+});
+
+test("删除失败仍回收注册记录、继续删除其它文件并给出警告", async (t) => {
+  await withCommands(async ({ command, ctx, hooks, cwd, replies, notifications }) => {
+    const directory = join(cwd, "sessions");
+    mkdirSync(directory);
+    const rootFile = join(directory, "root.jsonl");
+    writeFileSync(rootFile, JSON.stringify({ type: "session", id: ctx.sessionManager.getSessionId() }) + "\n");
+    t.mock.method(ctx.sessionManager, "getSessionDir", () => directory);
+    t.mock.method(ctx.sessionManager, "getSessionFile", () => rootFile);
+    const files: Record<string, string> = {};
+    for (const name of ["blocked", "ok"]) {
+      const path = `/root/${name}`;
+      files[path] = join(directory, `${name}.jsonl`);
+      writeFileSync(files[path]!, [
+        { type: "session", id: name, parentSession: rootFile },
+        { type: "custom", customType: "pi-subagent:thread:v1", data: {
+          rootId: ctx.sessionManager.getSessionId(), threadPath: path,
+        } },
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    }
+    const unlink = fs.unlink;
+    t.mock.method(fs, "unlink", async (file: string) => {
+      if (file === files["/root/blocked"]) throw Object.assign(new Error("模拟无权限"), { code: "EACCES" });
+      return unlink(file);
+    });
+    seedThreads(ctx, Object.keys(files), {}, files);
+    await hooks.get("session_tree")!({}, ctx);
+    replies.push("confirm");
+    await command.handler("reap", ctx);
+    assert.equal(command.getArgumentCompletions("tree /root/blocked"), null);
+    assert.equal(existsSync(files["/root/blocked"]!), true);
+    assert.equal(existsSync(files["/root/ok"]!), false);
+    assert.ok(notifications.some((text) => /删除.*失败/.test(text) && text.includes("模拟无权限")));
   });
 });
 

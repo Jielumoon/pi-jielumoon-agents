@@ -53,6 +53,7 @@ async function fixture(
     driver: ReturnType<typeof createDialogDriver>;
     manager(): ThreadManager;
     scopes: ThreadOrigin[];
+    status(): string | undefined;
   }) => Promise<void>,
   options: {
     mode?: "tui" | "rpc"; hasUI?: boolean; draft?: string;
@@ -61,6 +62,7 @@ async function fixture(
     widgetMode?: "full" | "minimal";
     nerdFontIcons?: boolean;
     loaderStyle?: LoaderStyle;
+    widgetStyle?: "default" | "jielumoon";
   } = {},
 ) {
   const cwd = mkdtempSync(join(tmpdir(), "pi-agent-navigation-"));
@@ -71,7 +73,7 @@ async function fixture(
     cwd, agentDir: cwd, includeProject: false, scope: "user",
     settings: {
       ...DEFAULT_MANAGER_SETTINGS,
-      widgetStyle: "default",
+      widgetStyle: options.widgetStyle ?? "default",
       widgetMode: options.widgetMode ?? DEFAULT_MANAGER_SETTINGS.widgetMode,
       nerdFontIcons: options.nerdFontIcons ?? DEFAULT_MANAGER_SETTINGS.nerdFontIcons,
       loaderStyle: options.loaderStyle ?? DEFAULT_MANAGER_SETTINGS.loaderStyle,
@@ -112,6 +114,7 @@ async function fixture(
     ? options.competingEditor
     : options.competingEditor ? () => ({ focused: false, render: () => ["plain editor"] }) : undefined;
   let widget: { render(width: number): string[]; dispose?(): void } | undefined;
+  const statuses = new Map<string, string | undefined>();
   let command: any;
   const pi = {
     getCommands: () => [],
@@ -129,7 +132,7 @@ async function fixture(
     isProjectTrusted: () => false,
     ui: {
       theme,
-      setStatus() {},
+      setStatus: (key: string, value: string | undefined) => statuses.set(key, value),
       setWidget(_key: string, factory: Function | undefined) {
         widget?.dispose?.();
         widget = factory?.(host, theme);
@@ -160,7 +163,8 @@ async function fixture(
     await hooks.get("session_start")!({ reason: options.reason ?? "resume" }, ctx);
     await run({ editor: () => editor, installations: () => installations,
       widget: () => widget?.render(120) ?? [], command, ctx, hooks, driver,
-      manager: () => { assert.ok(current); return current; }, scopes });
+      manager: () => { assert.ok(current); return current; }, scopes,
+      status: () => statuses.get("jielumoon-agents") });
   } finally {
     await hooks.get("session_shutdown")?.({}, ctx);
     widget?.dispose?.();
@@ -526,6 +530,52 @@ test("Right can collapse settled previews, but is harmless with no agents or min
       assert.deepEqual(widget(), before);
     }, options);
   }
+});
+
+test("jielumoon 风格：→ 在收起和展开之间切换，收起时只留状态行", async () => {
+  const threads = [thread("running"), thread("paused", "/root/held")];
+  await fixture(async ({ editor, widget, hooks, ctx, status }) => {
+    const main = editor()!;
+    const expanded = widget();
+    assert.match(expanded[0]!, /子代理 主线程/);
+    assert.ok(expanded.length > 1);
+    assert.equal(status(), "子代理 1 运行中 · 1 暂停");
+
+    main.handleInput("\x1b[C");
+    await settle();
+    assert.deepEqual(widget(), [], "收起即移除 widget");
+    assert.equal(status(), "子代理 1 运行中 · 1 暂停", "状态行保留");
+    await hooks.get("session_tree")!({}, ctx);
+    assert.deepEqual(widget(), [], "刷新保持收起");
+
+    main.handleInput("\x1b[C");
+    await settle();
+    assert.deepEqual(widget(), expanded, "再按 → 展开");
+
+    // 新一轮不隐藏暂停线程；全部结束后 widget 与状态行一起清空。
+    await hooks.get("agent_start")!({}, ctx);
+    assert.match(widget().join("\n"), /held/);
+    threads[0]!.state = "completed";
+    threads[1]!.state = "stopped";
+    await hooks.get("agent_end")!({}, ctx);
+    assert.deepEqual(widget(), []);
+    assert.equal(status(), undefined);
+  }, { threads, widgetStyle: "jielumoon" });
+});
+
+test("jielumoon 风格：没有活跃线程时 → 不切换，交还编辑器", async () => {
+  const threads = [thread("completed")];
+  await fixture(async ({ editor, widget, status, hooks, ctx }) => {
+    assert.deepEqual(widget(), []);
+    assert.equal(status(), undefined);
+    editor()!.handleInput("\x1b[C");
+    await settle();
+    assert.deepEqual(widget(), []);
+    // 没有被误切到收起：线程重新运行时 widget 直接出现。
+    threads[0]!.state = "running";
+    await hooks.get("agent_start")!({}, ctx);
+    assert.ok(widget().length > 1, widget().join("\n"));
+  }, { threads, widgetStyle: "jielumoon" });
 });
 
 test("root shutdown cancels queued collapse", async () => {
