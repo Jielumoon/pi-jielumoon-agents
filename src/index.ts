@@ -412,9 +412,13 @@ export default function piSubagent(pi: ExtensionAPI): void {
             : `Agent ${thread.path} is ${thread.state}: ${thread.status}. ${thread.state === "paused" ? "No answer handback; send input to resume the same session." : "Session retained for further input."}`;
     try {
       if (event.recipient === "/root") {
+        const silent =
+          (event.kind === "settled" || event.kind === "timeout") &&
+          (thread.takeover === true || event.origin === "user");
         const recap =
           limits.finalRecap &&
           !suspendingSummaries &&
+          !silent &&
           event.kind === "settled" &&
           event.async &&
           ["completed", "failed", "stopped"].includes(thread.state);
@@ -427,6 +431,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
           // Recap mode defers the turn until every outstanding async agent has reported.
           trigger:
             !suspendingSummaries &&
+            !silent &&
             (event.kind === "timeout" || (event.kind === "settled" && event.async && !recap)),
           details: {
             mailboxId: randomUUID(),

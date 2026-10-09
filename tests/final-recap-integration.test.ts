@@ -5,6 +5,8 @@ import test from "node:test";
 import { SessionManager, type AgentSession, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, JsonObject } from "@earendil-works/pi-ai";
 import { withOfflineHarness } from "./helpers/integrationHarness.ts";
+import { MIN_SPAWN_TIMEOUT_MS, ThreadManager } from "../src/orch/manager.ts";
+import { DurableMailbox, type AcceptedLedgerEntry } from "../src/orch/mailbox.ts";
 
 const UPDATE = "pi-subagent:update";
 const SUMMARY = "pi-subagent:final-recap";
@@ -61,6 +63,192 @@ async function reload(session: AgentSession) {
   await session.extensionRunner.getCommand("agents")!.handler(
     "reload", session.extensionRunner.createCommandContext(),
   );
+}
+
+test("接管与用户运行只落账，主动释放通知父线程，模型运行保持唤醒", { timeout: 15000 }, async (t) => {
+  let manager!: ThreadManager;
+  const scope = ThreadManager.prototype.scope;
+  t.mock.method(ThreadManager.prototype, "scope", function (this: ThreadManager, ...args: Parameters<typeof scope>) {
+    manager = this;
+    return scope.apply(this, args);
+  });
+  const runs = Array.from({ length: 3 }, () => deferred<AssistantMessage>());
+  const started = Array.from({ length: 3 }, () => deferred<void>());
+  let rootCalls = 0;
+  await withOfflineHarness({
+    agentFiles: { worker }, managerSettings: { finalRecap: true },
+    onRequest(request) {
+      if (request.path === "/root/worker") {
+        started[request.pathCall - 1]?.resolve(undefined);
+        return runs[request.pathCall - 1]?.promise ?? answer("模型补充完成");
+      }
+      rootCalls++;
+      return answer("主线程完成");
+    },
+  }, async (h) => {
+    const rootManager = SessionManager.create(h.cwd);
+    const root = await h.open(rootManager);
+    const notifications = () => mailbox(rootManager)
+      .map((entry) => (entry as { data: { content: string; trigger: boolean; finalRecap: boolean } }).data);
+    try {
+      await h.tool(root, "agent_spawn", { path: "/root/worker", type: "worker", task: "模型任务", wait: false });
+      await started[0].promise;
+      const user = manager.scope("/root", { origin: "user" });
+      const timeout = async () => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        try {
+          await user.steer("worker", undefined, MIN_SPAWN_TIMEOUT_MS);
+          t.mock.timers.tick(MIN_SPAWN_TIMEOUT_MS);
+        } finally {
+          t.mock.timers.reset();
+        }
+      };
+      user.acquireTakeover("worker");
+      await timeout();
+      const firstOutput = "接管完成内容".repeat(100);
+      runs[0].resolve(answer(firstOutput));
+      await user.wait("worker");
+      user.releaseTakeover("worker");
+
+      user.acquireTakeover("worker");
+      await user.steer("worker", "用户恢复任务");
+      await started[1].promise;
+      user.releaseTakeover("worker");
+      await timeout();
+      const secondOutput = "退出接管后的用户结果".repeat(100);
+      runs[1].resolve(answer(secondOutput));
+      await user.wait("worker");
+      await waitFor(() => messages(rootManager, UPDATE).some((message) => JSON.stringify(message).includes(secondOutput)), "用户结果进入主上下文");
+      assert.equal(rootCalls, 0);
+      assert.equal(notifications().length, 6);
+      assert.ok(notifications().every((notification) => !notification.trigger && !notification.finalRecap));
+      assert.equal(notifications().filter((notification) => notification.content.includes("STILL RUNNING")).length, 2);
+      assert.equal(notifications().filter((notification) => notification.content.startsWith("Progress from")).length, 2);
+
+      await root.prompt("继续查看结果");
+      const naturalTurn = h.requests.find((request) => request.path !== "/root/worker")!;
+      assert.ok(naturalTurn.messagesText.includes(firstOutput));
+      assert.ok(naturalTurn.messagesText.includes(secondOutput));
+
+      await h.tool(root, "agent_steer", { path: "/root/worker", message: "模型恢复任务" });
+      await started[2].promise;
+      await user.steer("worker", "运行中的用户补充");
+      await timeout();
+      assert.equal(notifications().at(-1)!.trigger, true);
+      await waitFor(() => rootCalls === 2 && !root.isStreaming, "模型超时唤醒");
+      runs[2].resolve(answer("模型初始结果"));
+      await user.wait("worker");
+      await waitFor(() => rootCalls === 3 && !root.isStreaming, "模型结果触发 Final Recap");
+      assert.equal(notifications().at(-1)!.finalRecap, true);
+
+      const count = notifications().length;
+      user.acquireTakeover("worker");
+      user.releaseTakeover("worker", { notify: false });
+      assert.equal(notifications().length, count);
+      user.acquireTakeover("worker");
+      await h.close(root);
+      assert.equal(notifications().length, count);
+    } finally {
+      runs.forEach((run) => run.resolve(answer("清理")));
+    }
+  });
+});
+
+for (const state of ["paused", "completed", "running"] as const) {
+  test(`嵌套静默投递写入 ${state} 父线程，不启动新运行`, { timeout: 15000 }, async (t) => {
+    let manager!: ThreadManager;
+    const scope = ThreadManager.prototype.scope;
+    t.mock.method(ThreadManager.prototype, "scope", function (this: ThreadManager, ...args: Parameters<typeof scope>) {
+      manager = this;
+      return scope.apply(this, args);
+    });
+    const parent = deferred<AssistantMessage>();
+    const parentStarted = deferred<void>();
+    const children = Array.from({ length: 2 }, () => deferred<AssistantMessage>());
+    const started = Array.from({ length: 2 }, () => deferred<void>());
+    let rootCalls = 0;
+    await withOfflineHarness({
+      agentFiles: { worker }, managerSettings: { finalRecap: true },
+      onRequest(request) {
+        if (request.path === "/root/parent") {
+          parentStarted.resolve(undefined);
+          return parent.promise;
+        }
+        if (request.path === "/root/parent/child") {
+          started[request.pathCall - 1].resolve(undefined);
+          return children[request.pathCall - 1].promise;
+        }
+        rootCalls++;
+        return answer("主线程完成");
+      },
+    }, async (h) => {
+      const root = await h.open(SessionManager.create(h.cwd));
+      try {
+        await h.tool(root, "agent_spawn", { path: "/root/parent", type: "worker", task: "父线程任务", wait: false });
+        await parentStarted.promise;
+        const user = manager.scope("/root", { origin: "user" });
+        const childPath = "/root/parent/child";
+        await manager.scope("/root/parent").spawn({ path: childPath, type: "worker", task: "子线程任务", wait: false });
+        await started[0].promise;
+        if (state !== "running") {
+          user.acquireTakeover("parent");
+          if (state === "paused") await user.requestPause("parent");
+          parent.resolve(answer("父线程结果"));
+          await user.wait("parent");
+          user.releaseTakeover("parent", { notify: false });
+        }
+        assert.equal(user.get("parent").state, state);
+        const timeout = async () => {
+          t.mock.timers.enable({ apis: ["setTimeout"] });
+          try {
+            await user.steer(childPath, undefined, MIN_SPAWN_TIMEOUT_MS);
+            t.mock.timers.tick(MIN_SPAWN_TIMEOUT_MS);
+          } finally {
+            t.mock.timers.reset();
+          }
+        };
+        user.acquireTakeover(childPath);
+        await timeout();
+        children[0].resolve(answer("接管子线程结果"));
+        await user.wait(childPath);
+        user.releaseTakeover(childPath);
+        await user.steer(childPath, "用户恢复子线程");
+        await started[1].promise;
+        await timeout();
+        children[1].resolve(answer("用户子线程结果"));
+        await user.wait(childPath);
+
+        const parentSession = () => SessionManager.open(user.get("parent").sessionFile!);
+        const updates = () => parentSession().getBranch()
+          .filter((entry) => entry.type === "custom" && entry.customType === "pi-subagent:mailbox:accepted:v2")
+          .map((entry) => (entry as { data: AcceptedLedgerEntry }).data)
+          .filter((entry) => entry.kind === "update");
+        await waitFor(() => updates().length === 5, "嵌套结果和释放通知持久落账");
+        assert.equal(user.get("parent").state, state);
+        assert.equal(h.requests.filter((request) => request.path === "/root/parent").length, 1);
+        assert.equal(rootCalls, 0);
+        assert.equal(updates().filter((entry) => entry.content.includes("STILL RUNNING")).length, 2);
+        assert.ok(updates().some((entry) => entry.content.includes("接管子线程结果")));
+        assert.ok(updates().some((entry) => entry.content.includes("用户子线程结果")));
+        assert.equal(updates().filter((entry) => entry.content.startsWith("Progress from")).length, 1);
+        if (state === "running") {
+          assert.equal(messages(parentSession(), "subagent-update").length, 0);
+          assert.equal(new DurableMailbox(parentSession()).pending().filter((entry) => entry.kind === "update").length, 5);
+          user.acquireTakeover("parent");
+          parent.resolve(answer("父线程自然结束"));
+          await user.wait("parent");
+        }
+        await waitFor(() => messages(parentSession(), "subagent-update").length === 5, "通知追加到父线程 session");
+        const delivered = messages(parentSession(), "subagent-update");
+        assert.deepEqual(delivered.map((entry) => entry.content), updates().map((entry) => entry.content));
+        assert.deepEqual(new DurableMailbox(parentSession()).pending(), []);
+        assert.equal(h.requests.filter((request) => request.path === "/root/parent").length, 1);
+      } finally {
+        parent.resolve(answer("清理"));
+        children.forEach((child) => child.resolve(answer("清理")));
+      }
+    });
+  });
 }
 
 test("Final Recap batches idle detached completions, not progress, and persists consumption across reload/reopen", { timeout: 15000 }, async () => {
