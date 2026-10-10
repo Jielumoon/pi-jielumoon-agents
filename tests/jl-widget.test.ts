@@ -129,13 +129,13 @@ test("只显示含活跃线程的分组；接管和暂停算活跃，同组已�
 ${text}`);
   assert.ok(!text.includes("子代理 b") && !text.includes("旧"), "全部结束的分组不显示");
   assert.deepEqual(renderThreadWidget([threads[2]!], 70), []);
-  assert.equal(formatThreadStatus([threads[1]!, threads[2]!]), undefined, "只剩已结束线程时清空状态行");
+  assert.equal(formatThreadStatus([threads[1]!, threads[2]!]), "← agents", "只剩已结束线程时状态行只留入口");
   assert.equal(
     formatThreadStatus([
       thread(1, { model: "gpt-x" }), thread(2, { state: "starting", model: "gpt-x" }),
       thread(3, { state: "paused", model: "gpt-x", takeover: true }), thread(4, { state: "completed", model: "other" }),
     ]),
-    "子代理 1 运行中 · 1 排队 · 1 暂停 · 1 接管 · gpt-x",
+    "子代理 1 运行中 · 1 排队 · 1 暂停 · 1 接管 · gpt-x · ← agents",
   );
 });
 
@@ -148,6 +148,21 @@ test("窄屏优先保留状态尾巴，丢弃详情并截断标签", () => {
   assert.ok(visibleWidth(rendered) <= 18);
   const takeover = renderThreadWidget([thread(1, { takeover: true })], 24).join("\n");
   assert.match(takeover, /接管.*运行中/);
+});
+
+test("长模型标识在窄屏及双列中让出空间，完整状态与接管徽标始终保留", () => {
+  const model = "anthropic/claude-sonnet-4-20250514-with-long-provider-suffix";
+  const tasks = [thread(1, { path: "/root/worker", model, thinkingLevel: "high", takeover: true })];
+  for (const width of [18, 24, 40]) {
+    const lines = renderThreadWidget(tasks, width);
+    assert.match(lines.slice(1).join("\n"), /接管.*运行中/);
+    assert.ok(lines.every((line) => visibleWidth(line) <= width));
+  }
+  const grouped = [tasks[0]!, thread(2, { path: "/root/other/worker", parent: "/root/other", model, thinkingLevel: "xhigh", takeover: true })];
+  const lines = renderThreadWidget(grouped, 98);
+  assert.equal(lines.join("\n").match(/运行中/g)?.length, 2);
+  assert.equal(lines.join("\n").match(/接管/g)?.length, 2);
+  assert.ok(lines.every((line) => visibleWidth(line) <= 98));
 });
 
 test("单组宽屏列优先排列，窄屏限八项并提示隐藏线程", () => {
@@ -171,7 +186,7 @@ test("多个父线程分组自适应两列，隐藏根线程并清理终端控�
   assert.match(wide[0]!, /子代理 a.*子代理 b/);
   assert.ok(!wide.join("\n").includes("\x1b[2J"));
   assert.equal(renderThreadWidget([threads[0]!], 70).length, 0);
-  assert.equal(formatThreadStatus([threads[0]!]), undefined);
+  assert.equal(formatThreadStatus([threads[0]!]), "← agents");
   assert.match(formatThreadStatus(threads)!, /2.*运行/);
 });
 
@@ -195,16 +210,16 @@ test("默认使用 jielumoon，切换风格和清空线程清理独立状态，R
   // jielumoon 收起（minimal）：不显示 widget，只保留状态行。
   updateWidget(ctx, [thread(1)], "minimal");
   assert.equal(widget, undefined);
-  assert.equal(statuses.get(THREAD_STATUS_KEY), "子代理 1 运行中");
-  // 只剩已结束线程：widget 与状态行都清空。
+  assert.equal(statuses.get(THREAD_STATUS_KEY), "子代理 1 运行中 · ← agents");
+  // 只剩已结束线程：widget 清空，状态行只留入口。
   updateWidget(ctx, [thread(1, { state: "completed" })]);
   assert.equal(widget, undefined);
-  assert.equal(statuses.get(THREAD_STATUS_KEY), undefined);
+  assert.equal(statuses.get(THREAD_STATUS_KEY), "← agents");
   updateWidget(ctx, [thread(1)]);
   assert.ok(Array.isArray(widget));
   updateWidget(ctx, []);
   assert.equal(widget, undefined);
-  assert.equal(statuses.get(THREAD_STATUS_KEY), undefined);
+  assert.equal(statuses.get(THREAD_STATUS_KEY), "← agents");
   assert.equal(statuses.get("pi-cost"), "保留费用状态");
 });
 
@@ -250,7 +265,7 @@ test("default 风格从不调用 setStatus；主题未初始化时状态行退�
   } } as unknown as ExtensionContext;
   assert.doesNotThrow(() => updateWidget(ctx, [thread(1), thread(2, { state: "completed" })]));
   // 状态行只统计活跃线程，已完成不计入。
-  assert.equal(statuses.get(THREAD_STATUS_KEY), "子代理 1 运行中");
+  assert.equal(statuses.get(THREAD_STATUS_KEY), "子代理 1 运行中 · ← agents");
 
   // RPC 即使有彩色主题，状态行也只发纯文本。
   const rpc = { hasUI: true, mode: "rpc", ui: {
@@ -259,7 +274,7 @@ test("default 风格从不调用 setStatus；主题未初始化时状态行退�
     setWidget() {},
   } } as unknown as ExtensionContext;
   updateWidget(rpc, [thread(1)]);
-  assert.equal(statuses.get(THREAD_STATUS_KEY), "子代理 1 运行中");
+  assert.equal(statuses.get(THREAD_STATUS_KEY), "子代理 1 运行中 · ← agents");
 });
 
 test("Nerd Font 角色图标追加在进度标记之后，不替换状态标记", () => {

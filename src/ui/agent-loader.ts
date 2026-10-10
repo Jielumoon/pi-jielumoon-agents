@@ -55,6 +55,17 @@ export function agentProgressIcon(
   return loader.states[thread.state];
 }
 
+/** 工具运行中的旋转帧：Nerd Font 时跟随所选 loader 家族，否则退回纯 Unicode 的 braille。 */
+export function toolSpinnerFrame(
+  nerdFontIcons: boolean,
+  now = Date.now(),
+  loaderStyle: LoaderStyle = "circle",
+): string {
+  const loader = AGENT_LOADERS[nerdFontIcons ? loaderStyle : "braille"];
+  const index = Math.floor(Math.max(0, now) / AGENT_PROGRESS_INTERVAL);
+  return loader.frames[index % loader.frames.length]!;
+}
+
 /** Restrict the separate label prefix to trusted, single built-in loader glyphs. */
 export function isAgentLoaderGlyph(glyph: string): boolean {
   return Object.values(AGENT_LOADERS).some(

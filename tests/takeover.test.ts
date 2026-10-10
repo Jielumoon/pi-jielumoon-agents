@@ -214,6 +214,59 @@ test("等待启动期间被用户接管，模型 steer 重新检查锁且不入�
   assert.deepEqual(f.drivers.get(task.path)!.inputs, []);
 });
 
+for (const action of ["interrupt", "stop"] as const) {
+  for (const mode of ["steer", "followUp"] as const) {
+    test(`starting ${action} 取消先前等待的 ${mode}，之后明确恢复仍可运行`, async (t) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const f = fixture(t, gate);
+      try {
+        await f.model.spawn(task);
+        await tick();
+        const pending = assert.rejects(
+          f.model.steer(task.path, "取消前已排队的消息", undefined, mode),
+          /cancelled while waiting/i,
+        );
+        const cancelled = f.user[action](task.path);
+        release();
+        const [, result] = await Promise.all([pending, cancelled]);
+        await tick();
+        const state = action === "stop" ? "stopped" : "paused";
+        assert.equal(result.state, state);
+        assert.equal(f.model.get(task.path).state, state);
+        assert.deepEqual(f.drivers.get(task.path)?.prompts ?? [], []);
+        await f.user.steer(task.path, "取消之后明确恢复");
+        await tick();
+        const driver = f.drivers.get(task.path)!;
+        assert.deepEqual(driver.prompts, ["取消之后明确恢复"]);
+        driver.finish();
+        assert.equal((await f.user.wait(task.path)).state, "completed");
+      } finally {
+        release();
+        for (const driver of f.drivers.values()) driver.finish();
+      }
+    });
+  }
+}
+
+test("停止的收尾不等待或覆盖 settled 回调中明确启动的新运行", async (t) => {
+  let resumed: Promise<ThreadView> | undefined;
+  const f = fixture(t, undefined, (event) => {
+    if (event.kind === "settled" && event.thread.state === "stopped" && !resumed)
+      resumed = f.user.steer(task.path, "停止之后的新任务");
+  });
+  await f.model.spawn(task);
+  await tick();
+  const stopping = f.user.stop(task.path);
+  await tick();
+  assert.ok(resumed);
+  await resumed;
+  assert.equal(f.user.get(task.path).state, "running");
+  f.drivers.get(task.path)!.finish();
+  await stopping;
+  assert.equal((await f.user.wait(task.path)).state, "completed");
+});
+
 test("复用缓存驱动的 starting 中断也不会在 abort 后启动请求", async (t) => {
   const f = fixture(t);
   await f.model.spawn(task);

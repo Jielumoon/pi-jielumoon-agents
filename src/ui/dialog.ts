@@ -15,6 +15,8 @@ import {
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
   type Component,
   type TUI,
 } from "@earendil-works/pi-tui";
@@ -497,6 +499,11 @@ export class DialogSession {
   handleInput(data: string): void {
     if (this.closed || this.inputLocked) return;
     this.child?.handleInput?.(data);
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (this.closed || this.inputLocked) return { handled: true };
+    return this.child?.handleMouse?.(event);
   }
 
   invalidate(): void {

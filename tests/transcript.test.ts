@@ -192,3 +192,30 @@ test("duplicate listener registrations have independent unsubscribe handles", ()
   assert.equal(calls, 3);
   channel.dispose();
 });
+
+test("message_end 只克隆新增尾部，未变前缀保持对象身份，整体未变时数组身份不变", () => {
+  const messages: AgentMessage[] = [{ role: "user", content: "parent", timestamp: 0 }];
+  const channel = new TranscriptChannel(() => messages, 0);
+  const before = channel.observe(() => {}).snapshot.messages;
+  const final = assistant("done", "stop");
+  messages.push(final);
+  channel.accept({ type: "message_end", message: final });
+  const after = channel.observe(() => {}).snapshot.messages;
+  assert.equal(after.length, 2);
+  assert.equal(after[0], before[0], "前缀复用已冻结的克隆");
+  assert.notEqual(after[1], final, "尾部仍是克隆，不暴露 SDK 对象");
+  assert.ok(Object.isFrozen(after) && Object.isFrozen(after[1]));
+  assert.deepEqual((after[1] as AssistantMessage).content, final.content);
+  // agent-core 用定稿对象整体替换末尾：只重克隆被替换的那条。
+  const replaced = assistant("replaced", "stop");
+  messages[1] = replaced;
+  channel.accept({ type: "agent_settled", aborted: false });
+  const latest = channel.observe(() => {}).snapshot.messages;
+  assert.equal(latest[0], before[0]);
+  assert.notEqual(latest[1], after[1]);
+  assert.deepEqual((latest[1] as AssistantMessage).content, replaced.content);
+  // 完全没变时连数组都不换，观察者可以按身份直接跳过。
+  channel.accept({ type: "agent_settled", aborted: false });
+  assert.equal(channel.observe(() => {}).snapshot.messages, latest);
+  channel.dispose();
+});

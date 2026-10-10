@@ -242,7 +242,7 @@ function agentWidgetStatus(
 ): string {
   const details = [
     omitted > 0 ? `+${omitted} more agents` : "",
-    showBrowserHint && running > 0 ? AGENT_BROWSER_HINT : "",
+    showBrowserHint ? AGENT_BROWSER_HINT : "",
     showBrowserHint ? "→ collapse" : "",
   ].filter(Boolean);
   return truncateToWidth(
@@ -425,7 +425,7 @@ export function renderAgentSummary(
         return theme.fg(color, `${progress ? `${progress} ` : ""}${counts[state]} ${state}`);
       })
       .join(theme.fg("muted", ", ")) +
-    (showBrowserHint && counts.running > 0 ? theme.fg("muted", " · ← browser") : "");
+    (showBrowserHint ? theme.fg("muted", " · ← browser") : "");
   const right = theme.fg("muted", `↑${formatCount(input)} ↓${formatCount(output)}`);
   return [fitLine(left, right, Math.max(0, width))];
 }
@@ -516,8 +516,8 @@ export function updateWidget(
 }
 
 /**
- * jielumoon 风格（对齐 pi-jielumoon-subagents）：只有活跃线程时才有 widget 和状态行，
- * 全部结束即清空；收起（minimal）时只保留状态行。静态符号，不跑动画定时器，
+ * jielumoon 风格（对齐 pi-jielumoon-subagents）：只有活跃线程时才有 widget，全部结束即清空；
+ * 状态行常驻，至少带 `← agents` 入口；收起（minimal）时只保留状态行。静态符号，不跑动画定时器，
  * 每次线程事件由调用方重新发布快照。
  */
 function updateJielumoonWidget(

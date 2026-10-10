@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import {
   getKeybindings,
   rgbColor,
@@ -32,6 +33,7 @@ const theme = {
   colors: Object.fromEntries(AGENT_COLORS.map((color) => [color, rgbColor(238, 238, 238)])),
   style: (text: string) => text,
 } as unknown as Theme;
+initTheme("dark");
 const DOWN = "\x1b[B";
 const RIGHT = "\x1b[C";
 const LEFT = "\x1b[D";
@@ -89,7 +91,7 @@ function selectedLine(lines: string[]): string {
 }
 
 function showsPath(line: string, path: string): boolean {
-  return line.includes(`${path}  `);
+  return line.includes(`${path}  `) || line.includes(` ${path.split("/").at(-1)} `);
 }
 
 function moveTo(dialog: StatusDialog, path: string): void {
@@ -143,18 +145,6 @@ async function until<T>(read: () => T | undefined, label: string): Promise<T> {
     if (Date.now() - start > 2000) throw new Error(`timed out waiting for ${label}`);
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
-}
-
-function treeTitle(lines: string[]) {
-  const title = stripTerminalSequences(lines[0] ?? "");
-  const match = title.match(/子代理线程树\s+(\d+) 个子代理\s+(\d+)-(\d+)\/(\d+)/);
-  assert.ok(match, title);
-  return {
-    agents: Number(match[1]),
-    start: Number(match[2]),
-    end: Number(match[3]),
-    total: Number(match[4]),
-  };
 }
 
 /** Drives showAgentTree through a fake DialogSession host, recording each mounted StatusDialog. */
@@ -595,11 +585,10 @@ test("showAgentTree uses one dialog session, shows live updates, and returns to 
     const dialog = await until(() => tree.mounted[0], "tree");
     assert.equal(clock.delay, 1000);
     assert.equal(clock.timers.size, 1);
-    assert.equal(treeTitle(dialog.render(100)).agents, 2);
+    assert.match(plain(dialog.render(100)), /全部 2/);
 
     assert.ok(dialog instanceof StatusDialog);
     moveTo(dialog, "/root/child");
-    dialog.handleInput(LEFT);
     threads = threads.map((item) =>
       item.path === "/root/child" ? { ...item, status: "updated-hold" } : item,
     );
@@ -608,7 +597,7 @@ test("showAgentTree uses one dialog session, shows live updates, and returns to 
     assert.equal(tree.renders, before + 1);
     const refreshed = plain(dialog.render(100));
     assert.match(refreshed, /updated-hold/);
-    assert.equal(refreshed.includes("/root/child/deep"), false, "collapse survives refresh");
+    assert.match(refreshed, /deep/);
 
     dialog.handleInput(ENTER);
     const viewer = await until(() => tree.mounted[1], "live viewer");
@@ -619,11 +608,7 @@ test("showAgentTree uses one dialog session, shows live updates, and returns to 
     const restored = await until(() => tree.mounted[2], "restored tree");
     assert.ok(showsPath(selectedLine(restored.render(100)), "/root/child"));
     assert.equal(clock.timers.size, 1);
-    assert.equal(
-      plain(restored.render(100)).includes("/root/child/deep"),
-      false,
-      "fold survives watcher return",
-    );
+    assert.match(plain(restored.render(100)), /deep/);
     restored.handleInput(ESC);
     await tree.done;
     assert.equal(clock.timers.size, 0);
@@ -649,6 +634,8 @@ test("tree inspection steers a nested agent in place and preserves tree navigati
     dialog.handleInput(ENTER);
     const viewer = await until(() => tree.mounted[1], "viewer");
     assert.ok(viewer instanceof LiveAgentView);
+    viewer.handleInput("T");
+    viewer.handleInput("\t");
     viewer.handleInput("continue with the failing tests");
     viewer.handleInput(ENTER);
     await until(
@@ -669,46 +656,31 @@ test("tree inspection steers a nested agent in place and preserves tree navigati
   }
 });
 
-test("showAgentTree opens on a requested path and scrolls every node with a row range", async () => {
+test("任务中心定位指定线程，键盘滚动能选择全部实际任务", async () => {
   const leaf = "/root/zzz/a/b/leaf";
   const threads = [
-    ...Array.from({ length: 18 }, (_, index) =>
-      thread(`/root/item-${String(index + 1).padStart(2, "0")}`, {
-        parent: "/root",
-        state: "completed",
-      }),
-    ),
+    ...Array.from({ length: 18 }, (_, index) => thread("/root/item-" + String(index + 1).padStart(2, "0"), { parent: "/root", state: "completed" })),
     thread(leaf, { parent: "/root/zzz/a/b", state: "paused", status: "deep\x1b[31m-hold" }),
   ];
-  const expected = buildStatusTree(threads, new Set()).map((row) => row.path);
   const tree = launchTree(() => threads, leaf, 12);
   try {
-    const dialog = await until(() => tree.mounted[0], "tree");
+    const dialog = await until(() => tree.mounted[0], "任务中心");
     assert.ok(showsPath(selectedLine(dialog.render(120)), leaf));
-    const range = treeTitle(dialog.render(100));
-    assert.equal(range.agents, 19);
-    assert.equal(range.total, expected.length);
-    assert.equal(range.end, range.total);
-    assert.ok(range.start > 1);
-    assert.match(plain(dialog.render(100)), /deep-hold/);
-
-    const seen: string[] = [];
-    const longestFirst = [...expected].sort((left, right) => right.length - left.length);
+    assert.match(plain(dialog.render(120)), /全部 19/);
+    assert.match(plain(dialog.render(120)), /deep-hold/);
     dialog.handleInput(HOME);
-    for (let step = 0; step < expected.length; step++) {
+    const seen = new Set<string>();
+    for (let step = 0; step < threads.length; step++) {
       const line = selectedLine(dialog.render(120));
-      const path = longestFirst.find((item) => line.includes(item));
-      assert.ok(path, line);
-      seen.push(path);
+      const selected = threads.find((item) => showsPath(line, item.path));
+      assert.ok(selected, line);
+      seen.add(selected.path);
       dialog.handleInput(DOWN);
     }
-    assert.deepEqual(seen, expected);
+    assert.equal(seen.size, threads.length);
     dialog.handleInput(ESC);
     await tree.done;
-    assert.equal(tree.opens, 1);
-  } finally {
-    await tree.close();
-  }
+  } finally { await tree.close(); }
 });
 
 test("showAgentTree clears the refresh timer on dispose, close, and open failure", async () => {
@@ -851,11 +823,11 @@ test("导航内确认或取消不重新挂载实时视图，也不提前释放�
   } finally { await tree.close(); }
 });
 
-test("navigation root Enter closes with no execution effect; empty tree has a useful hint", async () => {
+test("空任务中心有空态，Esc 返回主界面而不执行模型", async () => {
   const tree = launchTree(() => []);
   const dialog = await until(() => tree.mounted[0], "empty tree");
-  assert.match(plain(dialog.render(100)), /暂无子代理/);
-  dialog.handleInput(ENTER);
+  assert.match(plain(dialog.render(100)), /没有匹配的任务/);
+  dialog.handleInput(ESC);
   await tree.done;
   assert.equal(tree.opens, 1);
 });
@@ -923,7 +895,7 @@ test("real alt-screen input cannot stack host search while navigation owns the o
       return super.showOverlay(component, options);
     }
   }
-  const renderer = new Renderer(terminal, false, undefined, { mouse: false });
+  const renderer = new Renderer(terminal, false, undefined, { mouse: true });
   renderer.addChild({ render: () => ["main transcript"], invalidate() {} });
   const controller = new AgentNavigationController();
   let session: { getComponent(): unknown; dispose(): void } | undefined;
@@ -978,6 +950,23 @@ test("real alt-screen input cannot stack host search while navigation owns the o
     );
     assert.equal(getKeybindings(), previous);
 
+    const worker = thread("/root/wheel");
+    const watchService = service(() => [worker]);
+    watchService.observeTranscript = async () => ({ snapshot: {
+      generation: 1, revision: 1, inheritedCount: 0, tools: [], assistant: null, thread: worker,
+      messages: [{ role: "user", content: Array.from({ length: 100 }, (_, i) => `记录 ${i}`).join("\n"), timestamp: 0 }],
+    }, unsubscribe() {} });
+    const watching = controller.open(ctx, watchService, worker.path, false, "circle", { direct: "watch" });
+    const viewer = await until(() => session?.getComponent() instanceof LiveAgentView ? session.getComponent() as LiveAgentView : undefined, "滚轮预览");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const beforeWheel = plain(viewer.render(100));
+    dispatch("\x1b[<64;8;6M");
+    assert.notEqual(plain(viewer.render(100)), beforeWheel, "真实宿主解码的滚轮经 DialogSession 到达预览");
+    dispatch(LEFT);
+    await until(() => session?.getComponent() instanceof StatusDialog || undefined, "左键返回任务中心");
+    dispatch(ESC);
+    await watching;
+
     const reopened = controller.open(
       ctx,
       service(() => []),
@@ -1025,11 +1014,10 @@ test("i Actions retains existing operations in the same overlay and saves folds 
     trees++;
     if (trees === 1) {
       moveTo(component, "/root/a");
-      component.handleInput(LEFT);
       component.handleInput("i");
     } else {
       assert.ok(showsPath(selectedLine(component.render(100)), "/root/a"));
-      assert.equal(plain(component.render(100)).includes("/root/a/deep"), false);
+      assert.match(plain(component.render(100)), /deep/);
       component.handleInput(ESC);
     }
     return true;

@@ -106,6 +106,7 @@ export interface TranscriptToolState {
   args: unknown;
   result?: unknown;
   isError?: boolean;
+  durationMs?: number;
   state: "running" | "completed";
 }
 export interface TranscriptSnapshot {

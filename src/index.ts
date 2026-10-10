@@ -146,18 +146,12 @@ export default function piSubagent(pi: ExtensionAPI): void {
         // Initial startup hydrates after session_start; replacement editors do not.
         initialHistory: seedHistory ? history : undefined,
         generation: () => navigationGeneration,
+        // 子代理面板始终可进：空列表也能打开，不再要求有活跃线程。
         canOpen: () =>
           manager !== undefined &&
           context?.mode === "tui" &&
           limits.subagentMode !== "off" &&
-          !navigation.isOpen &&
-          manager
-            .list()
-            .some(
-              (thread) =>
-                thread.path !== "/root" &&
-                (thread.state === "starting" || thread.state === "running"),
-            ),
+          !navigation.isOpen,
         openTree: () =>
           manager && context
             ? navigation.open(
@@ -762,13 +756,15 @@ export default function piSubagent(pi: ExtensionAPI): void {
         }
         if (!canOpenDialog(ctx)) return;
         closeNavigation();
-        const snapshots = new Map(candidates.map((path) => [path, current.get(path)]));
+        // 父线程可能仍暂停保留；复验所需的注册表快照必须包含它们。
+        const snapshots = new Map(current.list().map((thread) => [thread.path, thread]));
         const files = new Map<string, string>();
         const failures = new Map<string, string>();
-        for (const [path, thread] of snapshots) {
+        for (const path of candidates) {
+          const thread = snapshots.get(path);
           if (!thread) continue;
           try {
-            const file = await resolveReapSessionFile(ctx, thread);
+            const file = await resolveReapSessionFile(ctx, thread, snapshots);
             if (file) files.set(path, file);
           } catch (error) {
             failures.set(path, dialogText(error instanceof Error ? error.message : String(error)));
@@ -790,12 +786,14 @@ export default function piSubagent(pi: ExtensionAPI): void {
         persist();
         refreshWidget(ctx);
         let deleted = 0;
-        for (const path of reaped) {
+        // 每次删除前仍需读取完整父链，因此先删最深子会话，最后删父会话。
+        const deepestFirst = [...reaped].sort((a, b) => b.split("/").length - a.split("/").length);
+        for (const path of deepestFirst) {
           const thread = snapshots.get(path);
           const planned = files.get(path);
           if (!thread || !planned || manager !== current) continue;
           try {
-            const file = await resolveReapSessionFile(ctx, thread);
+            const file = await resolveReapSessionFile(ctx, thread, snapshots);
             if (file !== planned || manager !== current) continue;
             await fs.unlink(file);
             deleted++;

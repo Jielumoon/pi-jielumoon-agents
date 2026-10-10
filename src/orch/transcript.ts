@@ -25,7 +25,9 @@ export function immutableTranscriptValue<T>(value: T): T {
 /** SDK event projection. Committed history is copied at boundaries, never for each token. */
 export class TranscriptChannel {
   private revision = 0;
-  private messages: readonly AgentMessage[];
+  private messages: readonly AgentMessage[] = Object.freeze([]);
+  /** 上次读取时各位置的原始消息对象；按身份判断哪段前缀可以复用已冻结的克隆。 */
+  private source: readonly AgentMessage[] = [];
   private assistant: AgentMessage | null = null;
   private tools = new Map<string, TranscriptToolState>();
   private listeners = new Set<TranscriptListener>();
@@ -37,7 +39,7 @@ export class TranscriptChannel {
     private readMessages: () => readonly AgentMessage[],
     private inheritedCount: number,
   ) {
-    this.messages = immutableTranscriptValue(readMessages());
+    this.refreshMessages();
     this.current = this.snapshot();
   }
 
@@ -71,7 +73,7 @@ export class TranscriptChannel {
       case "message_end":
         if (event.message.role === "assistant") this.assistant = null;
         if (event.message.role === "toolResult") this.tools.delete(event.message.toolCallId);
-        this.messages = immutableTranscriptValue(this.readMessages());
+        this.refreshMessages();
         break;
       case "tool_execution_start":
         this.tools.set(
@@ -110,6 +112,7 @@ export class TranscriptChannel {
             args: this.tools.get(event.toolCallId)?.args,
             result: event.result,
             isError: event.isError,
+            durationMs: event.durationMs,
             state: "completed" as const,
           }),
         );
@@ -122,17 +125,17 @@ export class TranscriptChannel {
       case "compaction_end":
         // Compaction may replace/reorder history; do not approximate it with append-only deltas.
         if (event.result && !event.aborted) this.inheritedCount = 0;
-        this.messages = immutableTranscriptValue(this.readMessages());
+        this.refreshMessages();
         break;
       case "agent_end":
       case "agent_settled":
         this.assistant = null;
         this.tools.clear();
-        this.messages = immutableTranscriptValue(this.readMessages());
+        this.refreshMessages();
         break;
       case "auto_retry_start":
       case "auto_retry_end":
-        this.messages = immutableTranscriptValue(this.readMessages());
+        this.refreshMessages();
         break;
       default:
         return;
@@ -144,7 +147,7 @@ export class TranscriptChannel {
   reconcile(): void {
     if (this.disposed) return;
     try {
-      this.messages = immutableTranscriptValue(this.readMessages());
+      this.refreshMessages();
       this.error = undefined;
     } catch (error) {
       this.error = error instanceof Error ? error.message : String(error);
@@ -157,6 +160,24 @@ export class TranscriptChannel {
     this.listeners.clear();
     this.tools.clear();
     this.assistant = null;
+  }
+
+  /**
+   * 增量刷新已提交历史：只克隆身份变化的尾部，前缀复用已冻结的克隆。
+   * 观察者因此能按对象身份跳过没变的消息；agent-core 只整体替换消息对象，不原地改写。
+   */
+  private refreshMessages(): void {
+    const next = this.readMessages();
+    const previous = this.source;
+    let shared = 0;
+    const limit = Math.min(previous.length, next.length, this.messages.length);
+    while (shared < limit && next[shared] === previous[shared]) shared++;
+    if (shared === next.length && shared === previous.length) return;
+    const merged = this.messages.slice(0, shared);
+    for (let index = shared; index < next.length; index++)
+      merged.push(immutableTranscriptValue(next[index]!));
+    this.messages = Object.freeze(merged);
+    this.source = next.slice();
   }
 
   private snapshot(): TranscriptSnapshot {

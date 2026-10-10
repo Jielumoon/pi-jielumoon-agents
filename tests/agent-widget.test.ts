@@ -353,9 +353,7 @@ test("ends below agent rows with running count and browser entry", () => {
     assert.equal(lines.length, 3);
     assert.equal(
       lines.at(-1),
-      state === "running"
-        ? "1 running · Press ← to open subagent browser · → collapse"
-        : "0 running · → collapse",
+      `${state === "running" ? 1 : 0} running · Press ← to open subagent browser · → collapse`,
     );
     assert.match(lines.at(-2)!, /\/root\/job/);
     assert.doesNotMatch(lines.join("\n"), /Working/);
@@ -363,7 +361,7 @@ test("ends below agent rows with running count and browser entry", () => {
   }
 });
 
-test("browser hint appears only for starting or running subagents in either widget mode", () => {
+test("browser hint appears for every subagent state in either widget mode, unless hidden for RPC", () => {
   for (const render of [renderAgentTree, renderAgentSummary]) {
     for (const state of [
       "starting",
@@ -374,11 +372,7 @@ test("browser hint appears only for starting or running subagents in either widg
       "stopped",
     ] as const) {
       const lines = plain(render([thread("/root"), thread("/root/job", { state })], 100, theme));
-      assert.equal(
-        lines.some((line) => line.includes("←")),
-        state === "starting" || state === "running",
-        state,
-      );
+      assert.ok(lines.some((line) => line.includes("←")), state);
       assert.equal(
         lines.some((line) => line.includes("→ collapse")),
         render === renderAgentTree,
@@ -409,7 +403,7 @@ test("bounds the widget to twelve lines and counts every omitted real agent", ()
   );
   const eleven = renderAgentTree(many, 80, theme);
   assert.equal(eleven.length, 12);
-  assert.equal(plain(eleven).at(-1), "0 running · +1 more agents · → collapse");
+  assert.equal(plain(eleven).at(-1), "0 running · +1 more agents · Press ← to open subagent browser · → collapse");
   assert.equal(
     plain(eleven).some((line) => line.includes("Job 10")),
     false,
@@ -543,7 +537,7 @@ test("updateWidget pins the tree above the editor, clears when empty, and uses s
     }
   )({ requestRender() {} });
   assert.match(plain(widget.render(80)).join("\n"), /Agents[\s\S]*Done/);
-  assert.equal(plain(widget.render(80)).at(-1), "0 running · → collapse");
+  assert.equal(plain(widget.render(80)).at(-1), "0 running · Press ← to open subagent browser · → collapse");
   widget.dispose();
 
   updateWidget(ctx, []);
@@ -676,7 +670,7 @@ test("minimal summary handles empty and settled agents, metrics boundaries, and 
   ];
   const settledLines = plain(renderAgentSummary(settled, 80, theme));
   assert.equal(settledLines.length, 1);
-  assert.match(settledLines[0]!, /^0 running, 1 completed\s+↑0 ↓0$/);
+  assert.match(settledLines[0]!, /^0 running, 1 completed · ← browser\s+↑0 ↓0$/);
 
   const threads = [
     thread("/root/a", { inputTokens: 1_000_000, outputTokens: 1_500_000 }),
@@ -791,7 +785,7 @@ test("full widget status strip resolves the current theme at render time", () =>
   assert.notEqual(second.at(-1), first.at(-1));
   assert.equal(
     second.at(-1),
-    current.fg("accent", "0 running") + current.fg("muted", " · → collapse"),
+    current.fg("accent", "0 running") + current.fg("muted", " · Press ← to open subagent browser · → collapse"),
   );
   component.dispose();
 });
@@ -883,5 +877,5 @@ test("未指定风格时 updateWidget 走 jielumoon：宽屏分组两列、窄�
   } finally {
     interval.mock.restore();
   }
-  assert.equal(statuses.get("jielumoon-agents"), "子代理 1 运行中 · 1 暂停 · 1 接管");
+  assert.equal(statuses.get("jielumoon-agents"), "子代理 1 运行中 · 1 暂停 · 1 接管 · ← agents");
 });

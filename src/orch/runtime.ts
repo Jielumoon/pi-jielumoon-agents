@@ -23,6 +23,7 @@ import {
 } from "./mailbox.ts";
 import { selectTools } from "../prefs/config.ts";
 import { TranscriptChannel } from "./transcript.ts";
+import { parentPath } from "./paths.ts";
 import type { InheritedToolSource } from "./inherited-tools.ts";
 import type { ModelSelectionMode, ToolFilteringMode } from "../prefs/settings.ts";
 import {
@@ -106,30 +107,50 @@ function ownershipFromTranscript(content: string): ThreadOwnership | undefined {
   return undefined;
 }
 
-/** 删除要求比恢复更严：仅当前主会话拥有、且真实路径仍在其会话目录中的 JSONL。 */
+/** 删除只接受当前注册表中的词法父链；链上每个 JSONL 都须归本主会话所有。 */
 export async function resolveReapSessionFile(
   ctx: Pick<ExtensionContext, "sessionManager">,
   thread: Pick<ThreadView, "path" | "sessionFile">,
+  threads: ReadonlyMap<string, Pick<ThreadView, "path" | "sessionFile">>,
 ): Promise<string | undefined> {
   const parent = ctx.sessionManager.getSessionFile();
+  const rootId = ctx.sessionManager.getSessionId();
   if (!parent || !thread.sessionFile || thread.path === "/root") return undefined;
-  const [directory, rootFile, file] = await Promise.all([
+  const [directory, rootFile, targetFile] = await Promise.all([
     tryRealpath(ctx.sessionManager.getSessionDir()), tryRealpath(parent), tryRealpath(thread.sessionFile),
   ]);
-  if (!directory || !rootFile || !file || file === rootFile || !isJsonlWithin(directory, file)) return undefined;
-  const content = await readFile(file, "utf8");
-  const ownership = ownershipFromTranscript(content);
-  if (!ownership || ownership.rootId !== ctx.sessionManager.getSessionId() || ownership.threadPath !== thread.path) return undefined;
-  let header: unknown;
-  try {
-    header = JSON.parse(content.split("\n", 1)[0]!);
-  } catch {
-    return undefined;
+  if (!directory || !rootFile || !targetFile) return undefined;
+  let current = thread;
+  let file = targetFile;
+  const seen = new Set<string>();
+  for (;;) {
+    if (file === rootFile || seen.has(file) || !isJsonlWithin(directory, file)) return undefined;
+    seen.add(file);
+    const content = await readFile(file, "utf8");
+    const ownership = ownershipFromTranscript(content);
+    if (!ownership || ownership.rootId !== rootId || ownership.threadPath !== current.path) return undefined;
+    let header: unknown;
+    try {
+      header = JSON.parse(content.split("\n", 1)[0]!);
+    } catch {
+      return undefined;
+    }
+    if (!header || typeof header !== "object") return undefined;
+    const { type, parentSession } = header as { type?: unknown; parentSession?: unknown };
+    if (type !== "session" || typeof parentSession !== "string") return undefined;
+    const linkedParent = await tryRealpath(parentSession);
+    const ancestorPath = parentPath(current.path);
+    if (!ancestorPath || ancestorPath === "/root") {
+      return linkedParent === rootFile && ctx.sessionManager.getSessionId() === rootId &&
+        ctx.sessionManager.getSessionFile() === parent ? targetFile : undefined;
+    }
+    const ancestor = threads.get(ancestorPath);
+    if (!ancestor || ancestor.path !== ancestorPath || !ancestor.sessionFile) return undefined;
+    const ancestorFile = await tryRealpath(ancestor.sessionFile);
+    if (!ancestorFile || linkedParent !== ancestorFile) return undefined;
+    current = ancestor;
+    file = ancestorFile;
   }
-  if (!header || typeof header !== "object") return undefined;
-  const { type, parentSession } = header as { type?: unknown; parentSession?: unknown };
-  if (type !== "session" || typeof parentSession !== "string" || await tryRealpath(parentSession) !== rootFile) return undefined;
-  return file;
 }
 
 /** Orchestrator file for /root and independent roots; nested parents supply their own file. */
@@ -569,6 +590,8 @@ export function createDriverFactory(
     }
     const streamFunction = session.agent.streamFunction;
     session.agent.streamFunction = async (requestModel, context, streamOptions) => {
+      // SDK prompt 也有异步准备；空闲时 abort 不会取消其稍后创建的 core run。
+      assertRunNotAborted();
       assertScopedRequestAuthorized(
         modelIdentity(requestModel),
         normalizeScopedModels(getRootContext().scopedModels),
@@ -606,6 +629,7 @@ export function createDriverFactory(
     };
     const resumePending = async () => {
       for (const accepted of mailbox.replayablePending()) {
+        assertRunNotAborted();
         if (accepted.kind === "update") {
           await session.sendCustomMessage(
             {
@@ -735,6 +759,10 @@ export function createDriverFactory(
     const assertOpen = () => {
       if (disposed) throw new Error("Subagent driver is disposed");
     };
+    const assertRunNotAborted = () => {
+      assertOpen();
+      if (aborted) throw new Error("Subagent run aborted");
+    };
     return {
       get sessionFile() {
         const file = session.sessionFile;
@@ -752,7 +780,9 @@ export function createDriverFactory(
         finalOutput = "";
         try {
           await enforceScopedModelPolicy();
+          assertRunNotAborted();
           await resumePending();
+          assertRunNotAborted();
           await session.prompt(message, { expandPromptTemplates: false });
           await session.waitForIdle();
           const last = session.messages

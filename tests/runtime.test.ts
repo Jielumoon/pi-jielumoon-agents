@@ -11,6 +11,7 @@ import {
   type Model,
 } from "@earendil-works/pi-ai";
 import {
+  AgentSession,
   ModelRegistry,
   ModelRuntime,
   SessionManager,
@@ -1091,6 +1092,43 @@ test("isolated real SDK driver without credentials", async (t) => {
             event.text.length <= 1000,
         ),
       );
+    });
+
+    await t.test("准备阶段 abort 不发首次请求，明确恢复会清除本轮取消标记", async () => {
+      const driver = await create(options({ path: "/root/preflight-abort" }));
+      const count = calls;
+      const rejected = assert.rejects(driver.prompt("取消的准备阶段"), /aborted/);
+      await driver.abort();
+      await rejected;
+      assert.equal(calls, count);
+      next = answer("明确恢复完成");
+      await driver.prompt("之后明确恢复");
+      assert.equal(calls, count + 1);
+      assert.equal(driver.output(), "明确恢复完成");
+    });
+
+    await t.test("SDK prompt 准备阶段被 abort，迟到的模型请求仍被拦截", async (t) => {
+      const driver = await create(options({ path: "/root/sdk-preflight-abort" }));
+      let entered!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((resolve) => { entered = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const prompt = AgentSession.prototype.prompt;
+      t.mock.method(AgentSession.prototype, "prompt", async function (this: AgentSession, ...args: Parameters<typeof prompt>) {
+        entered();
+        await gate;
+        return prompt.apply(this, args);
+      });
+      const count = calls;
+      const rejected = assert.rejects(driver.prompt("取消 SDK 准备阶段"), /aborted/);
+      try {
+        await started;
+        await driver.abort();
+      } finally {
+        release();
+      }
+      await rejected;
+      assert.equal(calls, count, "不能在空闲 abort 返回后发出首次模型请求");
     });
 
     await t.test("abort interrupts an active tool without blocking cleanup", async () => {

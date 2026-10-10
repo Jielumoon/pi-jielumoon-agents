@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { getMarkdownTheme, initTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, UserMessageComponent, getMarkdownTheme, initTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
-  Markdown,
   visibleWidth,
   stripTerminalSequences,
 } from "@earendil-works/pi-tui";
 import { LiveAgentView, type AgentViewportState } from "../src/ui/live-agent-view.ts";
+import { NativeTranscript } from "../src/ui/native-transcript.ts";
+import { TranscriptChannel } from "../src/orch/transcript.ts";
+import { AGENT_LOADERS, AGENT_PROGRESS_INTERVAL } from "../src/ui/agent-loader.ts";
 import type {
   ThreadService,
   SteeringMode,
@@ -24,6 +26,8 @@ const theme = {
   bg: (_token: string, text: string) => text,
 } as unknown as Theme;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
+const viewers = new Set<LiveAgentView>();
+afterEach(() => { for (const view of viewers) view.dispose(); viewers.clear(); });
 const message = (content: string): AgentMessage => ({ role: "user", content, timestamp: 0 });
 function snapshot(patch: Partial<TranscriptSnapshot> = {}): TranscriptSnapshot {
   return {
@@ -118,6 +122,7 @@ function launch(
     viewport,
     (value) => done.push(value),
   );
+  viewers.add(view);
   return {
     view,
     viewport,
@@ -175,17 +180,19 @@ test("live viewer shows assistant/tool streams and browsing never sends input", 
   );
   content = live.view.render(120).join("\n");
   assert.match(content, /partial assistant/);
-  assert.match(content, /\$ build — 运行中/);
-  assert.match(content, /partial tool output/);
-  // Preview detail shows the first three rendered thinking rows.
-  assert.match(content, /private thinking 0/);
-  assert.match(content, /private thinking 2/);
-  assert.doesNotMatch(content, /private thinking 3/);
+  assert.match(content, /build/);
+  assert.doesNotMatch(content, /partial tool output/); // 紧凑默认：工具输出折叠
+  assert.doesNotMatch(content, /private thinking/);
+  assert.match(content, /Thinking \(collapsed\)/); // thinking 折叠成一行暗色提示
   live.view.handleInput("\t"); // Focus transcript controls.
-  live.view.handleInput("t"); // Compact detail hides thinking entirely.
-  assert.doesNotMatch(live.view.render(120).join("\n"), /private thinking/);
-  live.view.handleInput("t"); // Full detail shows every thinking row.
-  assert.match(live.view.render(120).join("\n"), /private thinking 3/);
+  live.view.handleInput("t"); // Full detail expands tool output and thinking.
+  content = live.view.render(120).join("\n");
+  assert.match(content, /partial tool output/);
+  assert.match(content, /private thinking 3/);
+  live.view.handleInput("t"); // Back to compact.
+  content = live.view.render(120).join("\n");
+  assert.doesNotMatch(content, /partial tool output/);
+  assert.doesNotMatch(content, /private thinking/);
   live.view.handleInput("some text");
   live.view.handleInput("\r");
   assert.deepEqual(live.done, []);
@@ -204,6 +211,8 @@ test("bottom input sends Enter to the inspected descendant through the steering 
     initial.thread = { ...initial.thread!, path, parent: "/root/team", state };
     const live = launch(initial, 10, undefined, { path });
     await tick();
+  live.view.handleInput("T");
+  live.view.handleInput("\t");
     try {
       live.view.handleInput("\r");
       live.view.handleInput("   ");
@@ -241,6 +250,8 @@ test("bottom input sends Enter to the inspected descendant through the steering 
 test("input cursor editing and Tab browsing preserve the draft and forward focus", async () => {
   const live = launch(snapshot({ messages: [message("parent context")], inheritedCount: 1 }));
   await tick();
+  live.view.handleInput("T");
+  live.view.handleInput("\t");
   try {
     live.view.handleInput("cart");
     live.view.handleInput("\x1b[D");
@@ -260,7 +271,7 @@ test("input cursor editing and Tab browsing preserve the draft and forward focus
     live.view.handleInput("t");
     live.view.handleInput("\r");
     assert.equal(live.viewport.showInherited, true);
-    assert.equal(live.viewport.detail, "compact");
+    assert.equal(live.viewport.detail, "full");
     assert.deepEqual(live.steers, []);
     live.view.handleInput("\t");
     assert.ok(live.view.render(100).at(-1)!.includes(CURSOR_MARKER));
@@ -281,6 +292,8 @@ test("pending steering blocks duplicate submissions and preserves edits made whi
       }),
   });
   await tick();
+  live.view.handleInput("T");
+  live.view.handleInput("\t");
   try {
     live.view.handleInput("first");
     live.view.handleInput("\r");
@@ -306,6 +319,8 @@ test("failed steering keeps the draft for retry and sanitizes error feedback", a
     },
   });
   await tick();
+  live.view.handleInput("T");
+  live.view.handleInput("\t");
   try {
     live.view.handleInput("try again");
     live.view.handleInput("\r");
@@ -327,6 +342,8 @@ test("failed steering keeps the draft for retry and sanitizes error feedback", a
 test("bracketed paste cannot submit, navigate, or inject terminal controls", async () => {
   const live = launch();
   await tick();
+  live.view.handleInput("T");
+  live.view.handleInput("\t");
   try {
     live.view.handleInput("\x1b[200~");
     live.view.handleInput("c");
@@ -362,6 +379,8 @@ test("late steering settlement never repaints a disposed viewer", async () => {
         }),
     });
     await tick();
+  live.view.handleInput("T");
+  live.view.handleInput("\t");
     live.view.handleInput("follow up");
     live.view.handleInput("\r");
     live.view.dispose();
@@ -404,11 +423,10 @@ test("message Markdown matches pi's renderer, including syntax highlighting and 
     const markdownTheme = getMarkdownTheme();
     for (const width of [90, 38]) {
       const lines = live.view.render(width);
-      const rendered = lines.map((line) => stripTerminalSequences(line).trimEnd()).join("\n");
-      // Transcript rows have one column of padding on each side.
-      const expected = new Markdown(source, 0, 0, markdownTheme)
-        .render(width - 2)
-        .map((line) => ` ${stripTerminalSequences(line)}`.trimEnd())
+      const rendered = lines.map((line) => stripTerminalSequences(line).replace(/[┃│]$/, "").trimEnd()).join("\n");
+      const expected = new AssistantMessageComponent({ role: "assistant", content: [{ type: "text", text: source }] } as ConstructorParameters<typeof AssistantMessageComponent>[0])
+        .render(width - 1)
+        .map((line) => stripTerminalSequences(line).trimEnd())
         .join("\n");
       assert.ok(rendered.includes(expected), `same Markdown layout at width ${width}`);
       assert.ok(lines.join("\n").includes(markdownTheme.bold("bold")));
@@ -452,8 +470,7 @@ test("streaming, inherited, custom and visible thinking text use Markdown too", 
     assert.ok(content.includes(getMarkdownTheme().bold("stream bold")));
     assert.ok(content.includes(getMarkdownTheme().bold("update bold")));
     assert.doesNotMatch(content, /inherited bold|\*\*/);
-    // Preview detail renders thinking Markdown (short thinking fits within three rows).
-    assert.match(stripTerminalSequences(content), /thinking bold/);
+    assert.doesNotMatch(stripTerminalSequences(content), /thinking bold/);
     assert.doesNotMatch(content, /\*\*/);
     // Pi deliberately retains styled fence borders, even while a fence is incomplete.
     assert.ok(
@@ -461,13 +478,15 @@ test("streaming, inherited, custom and visible thinking text use Markdown too", 
     );
     live.view.handleInput("\t");
     live.view.handleInput("c");
-    live.view.handleInput("t"); // Compact detail: inherited shown, thinking hidden.
+    live.view.handleInput("t"); // Full detail: inherited shown, thinking visible.
+    content = live.view.render(100).join("\n");
+    assert.ok(content.includes(getMarkdownTheme().bold("inherited bold")));
+    assert.match(stripTerminalSequences(content), /thinking bold/);
+    live.view.handleInput("t"); // Back to compact: thinking folds to one hint line.
     content = live.view.render(100).join("\n");
     assert.ok(content.includes(getMarkdownTheme().bold("inherited bold")));
     assert.doesNotMatch(stripTerminalSequences(content), /thinking bold/);
-    live.view.handleInput("t"); // Full detail: thinking shown again.
-    content = live.view.render(100).join("\n");
-    assert.match(stripTerminalSequences(content), /thinking bold/);
+    assert.match(content, /Thinking \(collapsed\)/);
     assert.doesNotMatch(content, /\*\*/);
 
     live.emit(
@@ -491,241 +510,91 @@ test("streaming, inherited, custom and visible thinking text use Markdown too", 
   }
 });
 
-test("tool calls and results show only three preview rows while messages stay complete", async () => {
-  const fullText = (prefix: string) =>
-    Array.from({ length: 6 }, (_, index) => `${prefix} ${index}`).join("\n");
-  const toolResult = {
-    role: "toolResult",
-    toolCallId: "t1",
-    toolName: "read",
-    content: [
-      { type: "text", text: "output 0\noutput 1" },
-      { type: "text", text: "output 2\noutput 3\noutput 4" },
-    ],
-    isError: false,
-    timestamp: 0,
-  } as AgentMessage;
-  const live = launch(
-    snapshot({
-      messages: [
-        message(fullText("steer")),
-        {
-          role: "assistant",
-          content: [
-            { type: "text", text: fullText("agent") },
-            {
-              type: "toolCall",
-              id: "t1",
-              name: "read",
-              arguments: { path: "file.ts", offset: 1, limit: 100, hiddenArgument: "hidden" },
-            },
-          ],
-        } as AgentMessage,
-        toolResult,
-        {
-          role: "custom",
-          customType: "subagent-update",
-          content: fullText("update"),
-          display: true,
-          timestamp: 0,
-        } as AgentMessage,
-      ],
-      assistant: {
-        role: "assistant",
-        content: [{ type: "text", text: fullText("stream") }],
-      } as AgentMessage,
-      tools: [
-        {
-          toolCallId: "t1",
-          toolName: "read",
-          args: {},
-          state: "completed",
-          result: "duplicate result",
-        },
-        {
-          toolCallId: "t2",
-          toolName: "bash",
-          parentToolCallId: "outer",
-          args: { command: "build", cwd: "/tmp", hiddenArgument: "hidden" },
-          state: "completed",
-          isError: true,
-          result: { content: [{ type: "text", text: fullText("running output") }] },
-        },
-      ],
-    }),
-    100,
-  );
+test("原生工具调用和结果合并一行，完整视图保留全部结果", async () => {
+  const text = Array.from({ length: 10 }, (_, i) => "工具结果 " + i).join("\n");
+  const live = launch(snapshot({ messages: [
+    { role: "assistant", content: [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "file.ts" } }] } as unknown as AgentMessage,
+    { role: "toolResult", toolCallId: "read-1", toolName: "read", content: [{ type: "text", text }], isError: false } as AgentMessage,
+  ] }), 40);
   await tick();
-  const content = live.view.render(120).join("\n");
-  for (const prefix of ["steer", "agent", "update", "stream"])
-    for (let index = 0; index < 6; index++) assert.ok(content.includes(`${prefix} ${index}`));
-  assert.match(content, /read file\.ts:1-100/);
-  assert.match(content, /工具结果： read/);
-  assert.match(content, /\$ build — 已完成（错误）（嵌套）/);
-  for (const prefix of ["output", "running output"]) {
-    for (let index = 0; index < 3; index++) assert.ok(content.includes(`${prefix} ${index}`));
-    assert.ok(!content.includes(`${prefix} 3`));
-  }
-  assert.doesNotMatch(content, /hiddenArgument|duplicate result/);
-  // Only the two result previews overflow three rows; pi-style call lines never print JSON.
-  assert.equal(content.split("\n").filter((line) => line.trim() === "...").length, 2);
-  live.view.dispose();
+  const compact = stripTerminalSequences(live.view.render(100).join("\n"));
+  assert.match(compact, /✓ read file\.ts/, "紧凑模式保留一行标题与参数摘要");
+  assert.doesNotMatch(compact, /工具结果 9/);
+  live.view.handleInput("t"); // 完整视图
+  const expanded = stripTerminalSequences(live.view.render(100).join("\n"));
+  assert.equal((expanded.match(/工具结果 9/g) ?? []).length, 1);
 });
 
-test("transcript has one column of side padding; tool calls and results use pi's tool backgrounds", async () => {
-  const codes: Record<string, string> = {
-    toolSuccessBg: "42",
-    customMessageBg: "45",
-    toolErrorBg: "41",
-  };
-  const tagged = {
-    fg: (_token: string, text: string) => text,
-    bg: (token: string, text: string) => `\x1b[${codes[token] ?? "40"}m${text}\x1b[49m`,
-  } as unknown as Theme;
-  const live = launch(
-    snapshot({
-      messages: [
-        {
-          role: "assistant",
-          content: [
-            { type: "text", text: "hello" },
-            { type: "toolCall", id: "t1", name: "bash", arguments: { command: "ls" } },
-          ],
-        } as AgentMessage,
-        {
-          role: "toolResult",
-          toolCallId: "t1",
-          toolName: "bash",
-          content: [{ type: "text", text: "listing" }],
-          isError: false,
-          timestamp: 0,
-        } as AgentMessage,
-        {
-          role: "toolResult",
-          toolCallId: "t2",
-          toolName: "bash",
-          content: [{ type: "text", text: "boom" }],
-          isError: true,
-          timestamp: 0,
-        } as AgentMessage,
-      ],
-    }),
-    30,
-    undefined,
-    { theme: tagged },
-  );
+test("原生消息保留 SDK 背景样式和侧边距，记录为全屏等宽行", async () => {
+  const text = "原生消息 中文 **粗体**";
+  const live = launch(snapshot({ messages: [message(text)] }), 12);
   await tick();
-  try {
-    const raw = live.view.render(40);
-    const find = (needle: string) =>
-      raw.find((line) => stripTerminalSequences(line).includes(needle)) ?? "";
-    assert.match(stripTerminalSequences(find("hello")), /^ hello/);
-    // Bands span the full row, padding columns included, in pi's tool colors.
-    for (const [needle, code] of [
-      ["$ ls", "42"],
-      ["listing", "45"],
-      ["boom", "41"],
-    ] as const) {
-      const line = find(needle);
-      assert.ok(line.startsWith(`\x1b[${code}m `), `${needle} uses band ${code}`);
-      assert.ok(line.endsWith(" \x1b[49m"), `${needle} band reaches the right edge`);
-      assert.equal(visibleWidth(line), 40);
-    }
-    for (const line of raw.map(stripTerminalSequences).filter((line) => line.trim()))
-      assert.match(line, /^ \S/, `padded: ${JSON.stringify(line)}`);
-  } finally {
-    live.view.dispose();
-  }
-});
-
-test("t cycles preview, compact and full detail for tool calls and thinking", async () => {
-  const live = launch(
-    snapshot({
-      messages: [
-        {
-          role: "assistant",
-          content: [
-            { type: "thinking", thinking: "- thought 0\n- thought 1\n- thought 2\n- thought 3" },
-            {
-              type: "toolCall",
-              id: "t1",
-              name: "bash",
-              arguments: { command: "build\necho done\nnpm test\nfinal step", timeout: 30 },
-            },
-          ],
-        } as AgentMessage,
-      ],
-    }),
-    24,
-  );
-  await tick();
-  try {
-    // Default preview: three wrapped rows of the call and of the rendered thinking.
-    let content = live.view.render(80).join("\n");
-    assert.match(content, /\$ build/);
-    assert.match(content, /npm test/);
-    assert.doesNotMatch(content, /final step/);
-    assert.match(content, /thought 0/);
-    assert.doesNotMatch(content, /thought 3/);
-    live.view.handleInput("\t");
-    assert.match(live.view.render(80).join("\n"), /t 视图:预览/);
-    live.view.handleInput("t"); // Compact: one call line, thinking fully hidden.
-    content = live.view.render(80).join("\n");
-    assert.match(content, /\$ build \(timeout 30s\)/);
-    assert.doesNotMatch(content, /echo done|thought 0/);
-    assert.match(content, /思考已隐藏/);
-    assert.match(content, /t 视图:紧凑/);
-    live.view.handleInput("t"); // Full: every command and thinking row.
-    content = live.view.render(80).join("\n");
-    assert.match(content, /final step/);
-    assert.match(content, /thought 3/);
-    assert.match(content, /t 视图:完整/);
-    live.view.handleInput("t"); // Cycle wraps back to preview.
-    content = live.view.render(80).join("\n");
-    assert.doesNotMatch(content, /final step|thought 3/);
-    assert.match(content, /t 视图:预览/);
-  } finally {
-    live.view.dispose();
-  }
-});
-
-test("previews count wrapped rows, keep short results intact, and sanitize tool output", async () => {
-  const live = launch(
-    snapshot({
-      tools: [
-        {
-          toolCallId: "long",
-          toolName: "read",
-          args: {},
-          state: "running",
-          result: {
-            content: [{ type: "text", text: "\x1b[31m" + "界".repeat(100000) + "hidden tail" }],
-          },
-        },
-        {
-          toolCallId: "short",
-          toolName: "bash",
-          args: {},
-          state: "completed",
-          result: { content: [{ type: "text", text: "short 0\nshort 1\nshort 2" }] },
-        },
-      ],
-    }),
-    30,
-  );
-  await tick();
-  for (const width of [20, 40]) {
+  for (const width of [100, 38]) {
     const lines = live.view.render(width);
-    assert.equal(lines.filter((line) => line.includes("界")).length, 3);
-    assert.equal(lines.filter((line) => line.trim() === "...").length, 1);
-    const content = lines.join("\n");
-    assert.match(content, /short 0/);
-    assert.match(content, /short 1/);
-    assert.match(content, /short 2/);
-    assert.doesNotMatch(content, /hidden tail|\x1b\[31m/);
+    const expected = new UserMessageComponent(text, getMarkdownTheme()).render(width - 1);
+    const actual = lines.map((line) => stripTerminalSequences(line).trimEnd()).join("\n");
+    for (const line of expected) if (stripTerminalSequences(line).trim())
+      assert.ok(actual.includes(stripTerminalSequences(line).trimEnd()));
     for (const line of lines) assert.equal(visibleWidth(line), width);
   }
-  live.view.dispose();
+});
+
+test("默认紧凑视图折叠 thinking，t 在紧凑与完整间切换", async () => {
+  const live = launch(snapshot({ messages: [
+    { role: "assistant", content: [{ type: "thinking", thinking: "私有推理末尾" }, { type: "text", text: "最终回答" }] } as AgentMessage,
+  ] }), 20);
+  await tick();
+  let content = stripTerminalSequences(live.view.render(120).join("\n"));
+  assert.match(content, /视图:紧凑/);
+  assert.match(content, /Thinking \(collapsed\)/);
+  assert.doesNotMatch(content, /私有推理末尾/);
+  live.view.handleInput("t");
+  content = stripTerminalSequences(live.view.render(120).join("\n"));
+  assert.match(content, /视图:完整/);
+  assert.match(content, /私有推理末尾/);
+  live.view.handleInput("t");
+  content = stripTerminalSequences(live.view.render(120).join("\n"));
+  assert.match(content, /视图:紧凑/);
+  assert.doesNotMatch(content, /私有推理末尾/);
+});
+
+test("预览默认紧凑：失败工具一行红标，t 切完整展开再切回", async () => {
+  const calls: Array<[string, string]> = [];
+  const recording = {
+    fg: (token: string, text: string) => { calls.push([token, text]); return text; },
+    bg: (_token: string, text: string) => text,
+  } as unknown as Theme;
+  const live = launch(snapshot({ tools: [{ toolCallId: "bad", toolName: "bash", args: { command: "npm run deploy" },
+    state: "completed", isError: true, durationMs: 800,
+    result: { content: [{ type: "text", text: "部署失败细节" }] } }] }), 24, undefined, { theme: recording });
+  await tick();
+  let text = stripTerminalSequences(live.view.render(120).join("\n"));
+  assert.match(text, /✗ bash npm run deploy · 0\.8s/);
+  assert.doesNotMatch(text, /部署失败细节/);
+  assert.ok(calls.some(([token, symbol]) => token === "error" && symbol === "✗"), "失败图标走 error 色");
+  assert.match(text, /视图:紧凑/);
+  live.view.handleInput("t");
+  text = stripTerminalSequences(live.view.render(120).join("\n"));
+  assert.match(text, /部署失败细节/);
+  assert.match(text, /视图:完整/);
+  live.view.handleInput("t");
+  text = stripTerminalSequences(live.view.render(120).join("\n"));
+  assert.doesNotMatch(text, /部署失败细节/);
+});
+
+test("工具结果紧凑折叠成一行、完整展开，渲染前清除终端控制字符", async () => {
+  const live = launch(snapshot({ tools: [{ toolCallId: "safe", toolName: "read", args: { path: "安全.ts" }, state: "completed",
+    result: { content: [{ type: "text", text: "短结果\x1b[31m红色\x00\n结果末尾" }] } }] }), 20);
+  await tick();
+  let text = stripTerminalSequences(live.view.render(100).join("\n"));
+  assert.match(text, /✓ read 安全\.ts/);
+  assert.doesNotMatch(text, /短结果红色|结果末尾/);
+  assert.doesNotMatch(text, /[\x00\x1b]/);
+  live.view.handleInput("t");
+  text = stripTerminalSequences(live.view.render(100).join("\n"));
+  assert.match(text, /短结果红色/);
+  assert.match(text, /结果末尾/);
+  assert.doesNotMatch(text, /[\x00\x1b]/);
 });
 
 test("long steer and agent messages are not subject to the old tool output size cap", async () => {
@@ -747,6 +616,8 @@ test("long steer and agent messages are not subject to the old tool output size 
       }),
     );
     await tick();
+  live.view.handleInput("T");
+  live.view.handleInput("\t");
     const rendered = live.view.render(120).join("\n");
     assert.match(rendered, /complete message tail/);
     assert.doesNotMatch(rendered, /Viewer truncated/);
@@ -806,9 +677,11 @@ test("viewer fits and covers tiny/large terminals and sanitizes all untrusted te
 test("输入模式保留普通控制字母，投递切换先于 Input 且不提交", async () => {
   const live = launch();
   await tick();
+  live.view.handleInput("T");
+  live.view.handleInput("\t");
   try {
     live.view.handleInput("Tpxsf 草稿");
-    assert.deepEqual(live.controls, []);
+    assert.deepEqual(live.controls, [{ action: "acquire", path: "/root/a" }]);
     live.view.handleInput("\x14");
     assert.match(live.view.render(120).at(-1)!, /追加 > Tpxsf 草稿/);
     live.view.handleInput("\x1b\r");
@@ -854,6 +727,45 @@ test("浏览按键调用暂停和中断，T 接管切换与退出通知幂等", 
   ]);
 });
 
+test("中断未完成时仍可确认停止，迟到的中断结果不覆盖停止状态", async () => {
+  let finishInterrupt!: () => void;
+  let finishStop!: () => void;
+  const interrupted = new Promise<void>((resolve) => { finishInterrupt = resolve; });
+  const stopped = new Promise<void>((resolve) => { finishStop = resolve; });
+  const initial = snapshot();
+  let interrupts = 0;
+  let stops = 0;
+  const live = launch(initial, 18, undefined, { service: {
+    interrupt: async () => { interrupts++; await interrupted; return initial.thread!; },
+    stop: async () => { stops++; await stopped; return initial.thread!; },
+  } });
+  try {
+    await tick();
+    live.view.handleInput("T");
+    live.view.handleInput("x");
+    live.view.handleInput("x");
+    assert.equal(interrupts, 1);
+    live.view.handleInput("s");
+    assert.match(live.view.render(120).join("\n"), /确认停止/);
+    live.view.handleInput("n");
+    live.view.handleInput("s");
+    live.view.handleInput("y");
+    live.view.handleInput("s");
+    live.view.handleInput("y");
+    assert.equal(stops, 1);
+    finishStop();
+    await tick();
+    assert.match(live.view.render(120).join("\n"), /线程已停止/);
+    finishInterrupt();
+    await tick();
+    assert.match(live.view.render(120).join("\n"), /线程已停止/);
+    assert.equal(live.service.get("/root/a").takeover, true);
+  } finally {
+    finishInterrupt();
+    finishStop();
+  }
+});
+
 test("视图内停止确认可取消，确认只停一次并保留接管和草稿", async () => {
   const initial = snapshot();
   let finish!: () => void;
@@ -865,9 +777,10 @@ test("视图内停止确认可取消，确认只停一次并保留接管和草�
   } });
   await tick();
   try {
+    live.view.handleInput("T");
+    live.view.handleInput("\t");
     live.view.handleInput("待发草稿");
     live.view.handleInput("\t");
-    live.view.handleInput("T");
     for (const cancel of ["\x1b", "n", "\x03", "\x11"]) {
       live.view.handleInput("s");
       assert.match(live.view.render(100).join("\n"), /后代中的接管线程将无法恢复/);
@@ -1055,4 +968,115 @@ test("retry ignores old callbacks and close cleans up late async attachment", as
   });
   await tick();
   assert.equal(unsubscribed, 2);
+});
+
+test("观察只读且隐藏输入，滚轮与滚动条保留偏移，接管常驻输入，左键返回列表释放", async () => {
+  const live = launch(snapshot({ messages: [message(Array.from({ length: 100 }, (_, i) => `记录 ${i}`).join("\n"))] }), 16);
+  await tick();
+  let lines = live.view.render(100);
+  assert.equal(lines.length, 16);
+  assert.doesNotMatch(lines.join("\n"), /引导 >|追加 >/);
+  live.view.handleInput("unrequested draft");
+  live.view.handleInput("\r");
+  assert.equal(live.steers.length, 0);
+  const wheel = { type: "wheel", button: "none", wheelDelta: -3, x: 5, y: 5, screenX: 5, screenY: 5,
+    width: 100, height: 16, shift: false, alt: false, ctrl: false } as const;
+  assert.equal(live.view.handleMouse(wheel)?.handled, true);
+  assert.equal(live.viewport.follow, false);
+  const top = live.viewport.scrollTop;
+  live.emit(snapshot({ revision: 2, messages: [message(Array.from({ length: 110 }, (_, i) => `记录 ${i}`).join("\n"))] }));
+  lines = live.view.render(100);
+  assert.equal(live.viewport.scrollTop, top);
+  assert.ok(lines.some((line) => /[┃│]/.test(line)));
+  live.view.handleMouse({ ...wheel, type: "press", button: "left", x: 99, y: 2 });
+  assert.equal(live.viewport.scrollTop, 0);
+  live.view.handleMouse({ ...wheel, type: "drag", button: "left", x: 99, y: 14 });
+  live.view.handleMouse({ ...wheel, type: "release", button: "left", x: 99, y: 14 });
+  assert.equal(live.viewport.follow, true);
+  live.view.handleInput("T");
+  assert.match(live.view.render(100).join("\n"), /引导 >/);
+  live.view.handleInput("\x1b[D");
+  assert.deepEqual(live.done, ["back"]);
+  assert.deepEqual(live.controls.at(-1), { action: "release", path: "/root/a", notify: true });
+  live.view.dispose();
+});
+
+test("工具结束和消息落盘在同一帧合并后，紧凑与完整预览仍保留耗时", async () => {
+  const messages: AgentMessage[] = [
+    { role: "assistant", api: "openai-completions", provider: "test", model: "test", stopReason: "toolUse", timestamp: 0,
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: "toolCall", id: "timed", name: "bash", arguments: { command: "npm test" } }] },
+  ];
+  const channel = new TranscriptChannel(() => messages, 0);
+  const initial = snapshot({ messages });
+  const live = launch(initial, 20);
+  const observation = channel.observe((value) => live.emit({ ...value, generation: 1, thread: initial.thread }));
+  try {
+    await tick();
+    channel.accept({ type: "tool_execution_start", toolCallId: "timed", toolName: "bash", args: { command: "npm test" } });
+    live.view.render(120);
+    channel.accept({ type: "tool_execution_end", toolCallId: "timed", toolName: "bash", durationMs: 1234, isError: false,
+      result: { content: [{ type: "text", text: "done" }] } });
+    const result: AgentMessage = { role: "toolResult", toolCallId: "timed", toolName: "bash", durationMs: 1234,
+      isError: false, content: [{ type: "text", text: "done" }], timestamp: 1 };
+    messages.push(result);
+    channel.accept({ type: "message_end", message: result });
+    channel.accept({ type: "agent_settled", aborted: false });
+    assert.equal(channel.observe(() => {}).snapshot.tools.length, 0);
+    await tick();
+    assert.match(stripTerminalSequences(live.view.render(120).join("\n")), /✓ bash npm test · 1\.2s/);
+    live.view.handleInput("t");
+    assert.match(stripTerminalSequences(live.view.render(120).join("\n")), /Took 1\.2s/);
+  } finally {
+    observation.unsubscribe();
+    channel.dispose();
+  }
+});
+
+test("每帧只渲染一次原生正文，ScrollView 不再把整段正文重复渲染", async () => {
+  const live = launch(snapshot({ messages: [message("一行正文")] }), 12);
+  await tick();
+  const original = NativeTranscript.prototype.render;
+  let renders = 0;
+  NativeTranscript.prototype.render = function (this: NativeTranscript, width: number) {
+    renders++;
+    return original.call(this, width);
+  };
+  try {
+    live.view.render(80);
+    assert.equal(renders, 1);
+    live.emit(snapshot({ revision: 1, messages: [message("一行正文"), message("第二行")] }));
+    assert.match(live.view.render(80).join("\n"), /第二行/);
+    assert.equal(renders, 2);
+  } finally {
+    NativeTranscript.prototype.render = original;
+  }
+});
+
+test("紧凑模式工具运行中按 loader 节奏转圈，不依赖 Nerd Font；完成后停表并换成 ✓ 与耗时", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 0 });
+  const intervals = t.mock.method(globalThis, "setInterval", globalThis.setInterval);
+  const job = (patch: Partial<TranscriptSnapshot["tools"][number]> = {}) => ({ toolCallId: "job", toolName: "bash",
+    args: { command: "npm test" }, state: "running" as const, result: { content: [{ type: "text", text: "跑着" }] }, ...patch });
+  const live = launch(snapshot({ tools: [job()] }), 12);
+  await Promise.resolve();
+  await Promise.resolve();
+  t.mock.timers.tick(16);
+  const frames = AGENT_LOADERS.braille.frames;
+  const mark = () => stripTerminalSequences(live.view.render(100).join("\n")).match(/(\S) bash npm test/)?.[1];
+  assert.equal(mark(), frames[0]);
+  assert.ok(intervals.mock.calls.some((call) => call.arguments[1] === AGENT_PROGRESS_INTERVAL), "有工具在跑就起动画定时器");
+  const before = live.renders;
+  t.mock.timers.tick(AGENT_PROGRESS_INTERVAL);
+  t.mock.timers.tick(16);
+  assert.ok(live.renders > before, "定时器驱动重绘");
+  assert.equal(mark(), frames[1]);
+  live.emit(snapshot({ revision: 1, tools: [job({ state: "completed", durationMs: 1234,
+    result: { content: [{ type: "text", text: "跑完" }] } })] }));
+  t.mock.timers.tick(16);
+  assert.match(stripTerminalSequences(live.view.render(100).join("\n")), /✓ bash npm test · 1\.2s/);
+  const settled = live.renders;
+  t.mock.timers.tick(AGENT_PROGRESS_INTERVAL * 4);
+  assert.equal(live.renders, settled, "完成后不再有动画重绘");
 });

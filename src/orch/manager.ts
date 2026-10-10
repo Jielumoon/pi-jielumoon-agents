@@ -45,6 +45,8 @@ interface Record {
   timeoutTimer?: ReturnType<typeof setTimeout>;
   pauseRequested: boolean;
   stopRequested: boolean;
+  /** 暂停/停止使此前等待启动的控制请求失效；不影响之后明确发起的恢复。 */
+  controlRevision?: number;
   observationRevision?: number;
   driverGeneration?: number;
   transcriptSource?: TranscriptSnapshot;
@@ -400,6 +402,7 @@ export class ThreadManager {
     if (timeoutMs !== undefined) assertSpawnTimeout(timeoutMs);
     if (message === undefined) return this.extendTimeout(caller, path, timeoutMs!);
     if (!message.trim()) throw new Error("Steering message must not be empty");
+    const controlRevision = record.controlRevision ?? 0;
     const rearm = (): ThreadView => {
       if (timeoutMs !== undefined && active(record.view) && !record.stopRequested)
         this.armTimeout(record, timeoutMs);
@@ -409,14 +412,16 @@ export class ThreadManager {
       this.assertLive();
       this.assertCallerMaySteer(caller, record, origin);
       if (!active(record.view)) this.assertStartableAncestors(path);
+      if ((record.controlRevision ?? 0) !== controlRevision)
+        throw new Error("Steering cancelled while waiting for startup; send new input to resume");
+      if (record.stopRequested && active(record.view))
+        throw new Error("Thread is stopping; wait for stopped state before resuming");
       // A detached spawn reserves immediately, but its original task must reach prompt() before steering.
       if (record.view.state === "starting") {
         if (!record.started) throw new Error("Thread start invariant violated");
         await record.started;
         continue;
       }
-      if (record.stopRequested && active(record.view))
-        throw new Error("Thread is stopping; wait for stopped state before resuming");
       if (record.view.state === "running") {
         if (mode === "followUp") await record.driver!.followUp(message, origin);
         else await record.driver!.steer(message, origin);
@@ -479,6 +484,7 @@ export class ThreadManager {
   pause(caller: string, reason: string): ThreadView {
     const record = this.record(caller);
     if (!active(record.view)) throw new Error("Only a working child may pause itself");
+    record.controlRevision = (record.controlRevision ?? 0) + 1;
     record.pauseRequested = true;
     record.view.status = reason.trim() || "Awaiting further input";
     this.touch(record);
@@ -497,9 +503,10 @@ export class ThreadManager {
     this.requestPause(caller, path, "Interrupted by user");
     path = canonicalPath(path, caller);
     const record = this.record(path);
+    const run = record.run;
     if (record.view.state === "starting") record.startup.abort();
     await record.driver?.abort();
-    await record.run;
+    await run;
     return this.view(record);
   }
   acquireTakeover(caller: string, path: string): ThreadView {
@@ -545,14 +552,18 @@ export class ThreadManager {
     )
       throw new Error("Thread is under user takeover");
     for (const item of targets) {
+      item.controlRevision = (item.controlRevision ?? 0) + 1;
       item.stopRequested = true;
       item.startup.abort();
       this.clearTimeout(item);
     }
     await Promise.all(
       targets.map(async (item) => {
+        const run = item.run;
         if (item.driver) await item.driver.abort();
-        await item.run;
+        await run;
+        // settled 回调可以明确恢复线程；旧停止操作不能等待或覆盖那一轮。
+        if (item.run !== run) return;
         item.view.state = "stopped";
         item.view.status = "Stopped; session retained";
         delete item.view.output;

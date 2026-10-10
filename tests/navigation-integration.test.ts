@@ -203,12 +203,13 @@ test("attach 补全并直接观察，UI 输入带 user 来源且 Esc 回树", as
     driver.onChild = async (component) => {
       if (component instanceof LiveAgentView) {
         mounted.push("view");
+        component.handleInput("T");
+        component.handleInput("\t");
         component.handleInput("继续任务");
         component.handleInput("\x14");
         component.handleInput("\r");
         await new Promise<void>((resolve) => setImmediate(resolve));
         component.handleInput("\t");
-        component.handleInput("T");
         assert.equal(current.get(rows[0]!.path).takeover, true);
         component.handleInput("\x1b");
       } else {
@@ -374,7 +375,7 @@ test("session tree does not reinstall the editor and root shutdown cancels queue
   }, { threads: [thread("running")] });
 });
 
-test("Left opens only for live subagents, while the tree command always remains available", async () => {
+test("Left always opens the panel, even with no agents or only settled ones; the tree command stays available", async () => {
   const threads: ThreadView[] = [];
   await fixture(async ({ editor, command, ctx, driver }) => {
     const main = editor()!;
@@ -382,41 +383,65 @@ test("Left opens only for live subagents, while the tree command always remains 
       main.setText(text);
       main.handleInput("\x1b[H");
       const cursor = main.getCursor();
-      const idleCases = [
+      const cases = [
         [], [thread("running", "/root")],
-        ...(["paused", "completed", "failed", "stopped"] as const).map((state) => [thread(state)]),
+        ...(["paused", "completed", "failed", "stopped", "starting", "running"] as const).map((state) => [thread(state)]),
+        [thread("completed"), thread("running", "/independent")],
       ];
-      for (const idle of idleCases) {
-        threads.splice(0, threads.length, ...idle);
+      for (const listed of cases) {
+        threads.splice(0, threads.length, ...listed);
         const opens = driver.stats.outerOpens;
         main.handleInput("\x1b[D");
         await settle();
-        assert.equal(driver.stats.outerOpens, opens, JSON.stringify(idle));
+        assert.equal(driver.stats.outerOpens, opens + 1, JSON.stringify(listed));
         assert.equal(main.getText(), text);
         assert.deepEqual(main.getCursor(), cursor);
         await command.handler("tree", ctx);
-        assert.equal(driver.stats.outerOpens, opens + 1, "explicit command ignores activity");
-      }
-      for (const state of ["starting", "running"] as const) {
-        for (const path of ["/root/worker", "/root/parent/child", "/independent"]) {
-          threads.splice(0, threads.length, thread("completed"), thread(state, path));
-          const opens = driver.stats.outerOpens;
-          main.handleInput("\x1b[D");
-          await settle();
-          assert.equal(driver.stats.outerOpens, opens + 1, `${path}: ${state}`);
-          assert.equal(main.getText(), text);
-          assert.deepEqual(main.getCursor(), cursor);
-        }
+        assert.equal(driver.stats.outerOpens, opens + 2, "explicit command still opens");
       }
     }
-    // A child can settle after dispatch but before the deferred open.
+    // A child settling between dispatch and the deferred open no longer cancels it.
     threads.splice(0, threads.length, thread("running"));
     const opens = driver.stats.outerOpens;
     main.handleInput("\x1b[D");
     threads[0]!.state = "completed";
     await settle();
-    assert.equal(driver.stats.outerOpens, opens);
+    assert.equal(driver.stats.outerOpens, opens + 1);
   }, { threads });
+});
+
+test("空列表左键往返保留草稿，返回主编辑器后 tree 命令独立挂载", async () => {
+  await fixture(async ({ editor, command, ctx, driver }) => {
+    let panel: StatusDialog | undefined;
+    driver.onChild = (component) => {
+      assert.ok(component instanceof StatusDialog);
+      panel = component;
+      assert.match(component.render(100).join("\n"), /任务中心[\s\S]*没有匹配的任务/);
+      return true;
+    };
+    const main = editor()!;
+    main.setText("未提交草稿");
+    main.handleInput("\x1b[H");
+    const cursor = main.getCursor();
+    main.handleInput("\x1b[D");
+    await settle();
+    assert.equal(driver.stats.outerOpens, 1);
+    assert.equal(driver.stats.outerCompletions, 0);
+    panel!.handleInput("\x1b");
+    await settle();
+    assert.equal(driver.stats.outerCompletions, 1);
+    assert.equal(main.getText(), "未提交草稿");
+    assert.deepEqual(main.getCursor(), cursor);
+    main.handleInput("前缀");
+    assert.equal(main.getText(), "前缀未提交草稿");
+    const opened = command.handler("tree", ctx);
+    await settle();
+    assert.equal(driver.stats.outerOpens, 2);
+    panel!.handleInput("\x1b");
+    await opened;
+    assert.equal(driver.stats.outerCompletions, 2);
+    assert.equal(main.getText(), "前缀未提交草稿");
+  }, { threads: [] });
 });
 
 for (const widgetMode of ["full", "minimal"] as const) {
@@ -539,12 +564,12 @@ test("jielumoon 风格：→ 在收起和展开之间切换，收起时只留状
     const expanded = widget();
     assert.match(expanded[0]!, /子代理 主线程/);
     assert.ok(expanded.length > 1);
-    assert.equal(status(), "子代理 1 运行中 · 1 暂停");
+    assert.equal(status(), "子代理 1 运行中 · 1 暂停 · ← agents");
 
     main.handleInput("\x1b[C");
     await settle();
     assert.deepEqual(widget(), [], "收起即移除 widget");
-    assert.equal(status(), "子代理 1 运行中 · 1 暂停", "状态行保留");
+    assert.equal(status(), "子代理 1 运行中 · 1 暂停 · ← agents", "状态行保留");
     await hooks.get("session_tree")!({}, ctx);
     assert.deepEqual(widget(), [], "刷新保持收起");
 
@@ -552,14 +577,14 @@ test("jielumoon 风格：→ 在收起和展开之间切换，收起时只留状
     await settle();
     assert.deepEqual(widget(), expanded, "再按 → 展开");
 
-    // 新一轮不隐藏暂停线程；全部结束后 widget 与状态行一起清空。
+    // 新一轮不隐藏暂停线程；全部结束后 widget 清空，状态行只留入口。
     await hooks.get("agent_start")!({}, ctx);
     assert.match(widget().join("\n"), /held/);
     threads[0]!.state = "completed";
     threads[1]!.state = "stopped";
     await hooks.get("agent_end")!({}, ctx);
     assert.deepEqual(widget(), []);
-    assert.equal(status(), undefined);
+    assert.equal(status(), "← agents");
   }, { threads, widgetStyle: "jielumoon" });
 });
 
@@ -567,7 +592,7 @@ test("jielumoon 风格：没有活跃线程时 → 不切换，交还编辑器",
   const threads = [thread("completed")];
   await fixture(async ({ editor, widget, status, hooks, ctx }) => {
     assert.deepEqual(widget(), []);
-    assert.equal(status(), undefined);
+    assert.equal(status(), "← agents");
     editor()!.handleInput("\x1b[C");
     await settle();
     assert.deepEqual(widget(), []);

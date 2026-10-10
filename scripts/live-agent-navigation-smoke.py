@@ -42,18 +42,20 @@ for mode in ('regular', 'fullscreen'):
     try:
       start = drain(5)
       if proc.poll() is not None: raise RuntimeError('Pi exited during startup: ' + start[-2000:])
-      # With no active subagents, physical Left must leave the main editor alone.
+      # P6.3：空列表也必须能从主编辑器左键进入。先验证正向打开，再退出。
       send(b'\x1b[D'); idle = drain(.7)
-      assert 'Esc main' not in idle, ('Idle Left opened tree', idle[-2000:])
-      send(b'/agents tree\r'); tree = drain(1)
-      assert 'Esc main' in tree or 'watch' in tree.lower(), ('Command did not open tree', tree[-2000:])
-      # Root Enter returns to the main editor without any model call.
-      send(b'\r'); drain(.3)
+      assert '任务中心' in idle and '没有匹配的任务' in idle, ('空列表左键没有打开任务中心', idle[-2000:])
+      send(b'\x1b'); drain(.3)
       send(b'unfinished draft'); drain(.3)
-      send(b'\x1b[1;5H\x1b[D'); draft = drain(.7)
-      assert 'Esc main' not in draft, ('Idle draft Left opened tree', draft[-2000:])
-      send(b'\x03'); drain(.3)  # Clear the draft before invoking the explicit command.
-      send(b'/agents tree\r'); drain(.7)
+      # Home 是编辑器行首；Ctrl+Home 属于宿主滚动。两个按键分开发送。
+      send(b'\x1b[H'); drain(.2)
+      send(b'\x1b[D'); draft = drain(.7)
+      assert '任务中心' in draft and '没有匹配的任务' in draft, ('草稿起点左键没有打开任务中心', draft[-2000:])
+      send(b'\x1b'); returned = drain(.5)
+      assert 'unfinished draft' in returned, ('返回主编辑器后草稿丢失', returned[-2000:])
+      send(b'\x03'); drain(.3)  # 只在返回主编辑器之后清草稿、执行命令。
+      send(b'/agents tree\r'); tree = drain(.7)
+      assert '任务中心' in tree and '没有匹配的任务' in tree, ('独立命令没有打开任务中心', tree[-2000:])
       if mode == 'fullscreen':
         # Kitty Ctrl+Shift+F search shortcut: it must not stack above navigation.
         send(b'\x1b[102;6u'); search = drain(.3)
@@ -63,9 +65,9 @@ for mode in ('regular', 'fullscreen'):
       fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 18, 60, 0, 0)); os.kill(proc.pid, signal.SIGWINCH)
       drain(.4); send(b'/agents tree\r'); resized = drain(.7)
       assert proc.poll() is None, 'Exited after resize'
-      assert 'Esc main' in resized or 'watch' in resized.lower(), ('Resize did not render tree', resized[-1000:])
+      assert '任务中心' in resized or 'Tab筛选' in resized, ('缩放后没有渲染任务中心', resized[-1000:])
       send(b'\x1b'); drain(.2)
-      print(mode + ': idle Left ignored, explicit tree entry, root Enter, resize, search suppression (fullscreen) PASS')
+      print(mode + ': 空列表左键入口、草稿往返保留、独立命令入口、缩放、全屏搜索抑制 PASS', flush=True)
     finally:
       os.killpg(proc.pid, signal.SIGTERM) if proc.poll() is None else None
       try: proc.wait(timeout=5)

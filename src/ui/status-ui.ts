@@ -37,6 +37,7 @@ import {
 } from "./ui.ts";
 import { LiveAgentView, fillViewport, type AgentViewportState } from "./live-agent-view.ts";
 import { threadState } from "./jl/renderers.ts";
+import { AgentTaskCenter } from "./agent-task-center.ts";
 
 export { buildStatusTree, type StatusRow };
 
@@ -86,9 +87,12 @@ function label(row: StatusRow): string {
 export interface AgentTreeState {
   selectedPath: string;
   collapsed: Set<string>;
+  filter?: number;
+  details?: boolean;
 }
 
 export class StatusDialog {
+  private taskCenter: AgentTaskCenter | undefined;
   private state: AgentTreeState;
   private get selectedPath(): string {
     return this.state.selectedPath;
@@ -120,6 +124,8 @@ export class StatusDialog {
     private loaderStyle: LoaderStyle = "circle",
   ) {
     this.state = navigation?.state ?? { selectedPath: selected || ROOT, collapsed: new Set() };
+    if (navigation) this.taskCenter = new AgentTaskCenter(host, theme, service, this.state,
+      done, navigation.actions, () => this.stopAll(), navigation.fullscreen, nerdFontIcons, loaderStyle);
   }
 
   invalidate(): void {}
@@ -203,6 +209,7 @@ export class StatusDialog {
   }
 
   handleInput(data: string): void {
+    if (this.taskCenter) { this.taskCenter.handleInput(data); return; }
     const keys = getKeybindings();
     if (matchesKey(data, Key.ctrl("c"))) {
       this.stopAll();
@@ -337,6 +344,7 @@ export class StatusDialog {
 
   render(width: number): string[] {
     this.syncRefresh();
+    if (this.taskCenter) return this.taskCenter.render(width);
     const rows = this.rows();
     const height = this.navigation?.fullscreen
       ? Math.max(1, this.host.terminal?.rows ?? 24)
@@ -573,6 +581,7 @@ export class AgentNavigationController {
                     nerdFontIcons,
                     loaderStyle,
                     takeControl,
+                    ctx.cwd,
                   ),
               );
               takeControl = false;

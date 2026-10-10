@@ -272,6 +272,7 @@ class LiveThreadGroup implements Component {
     const safeWidth = Math.max(1, width);
     const columns = this.soleGroup && group.threads.length > WIDGET_TASK_LIMIT &&
       safeWidth >= MIN_GROUP_WIDTH * 2 + GROUP_GRID_GAP ? 2 : 1;
+    const taskWidth = columns === 1 ? safeWidth : Math.floor((safeWidth - GROUP_GRID_GAP) / 2);
     const visible = group.threads.map((task, originalIndex) => ({ task, originalIndex }))
       .sort((a, b) => order(a.task) - order(b.task) || a.originalIndex - b.originalIndex)
       .slice(0, WIDGET_TASK_LIMIT * columns);
@@ -291,12 +292,17 @@ class LiveThreadGroup implements Component {
         ...(icon ? [paint(theme, mark.color, icon)] : []),
         paint(theme, "dim", padToWidth(`${originalIndex + 1}.`, indexWidth))].join(" ");
       // 顺序与原仓库一致：模型在前（谁在干活），档位在后，状态收尾；接管徽标放最前。
+      const held = task.takeover ? paint(theme, "warning", "接管") : undefined;
+      const thinking = task.thinkingLevel ? paint(theme, thinkingColor(task.thinkingLevel), task.thinkingLevel) : undefined;
+      const status = paint(theme, state.color, state.text);
+      const required = [held, thinking, status].filter(Boolean).join(" ");
+      // 模型只占前缀、标签和必要状态之外的剩余宽度，不能把状态尾巴挤掉。
+      const modelWidth = Math.max(0, taskWidth - visibleWidth(prefix) - labelWidth - visibleWidth(required) - 3);
+      const model = task.model && modelWidth > 0
+        ? paint(theme, "muted", truncateToWidth(sanitizeForTerminal(task.model), modelWidth, "…")) : undefined;
       const tail = [
-        ...(task.takeover ? [paint(theme, "warning", "接管")] : []),
-        ...(task.model ? [paint(theme, "muted", sanitizeForTerminal(task.model))] : []),
-        ...(task.thinkingLevel ? [paint(theme, thinkingColor(task.thinkingLevel), task.thinkingLevel)] : []),
-        paint(theme, state.color, state.text),
-      ].join(" ");
+        held, model, thinking, status,
+      ].filter(Boolean).join(" ");
       return new FlexibleTaskLine(prefix, label, (text) => paint(theme, labelColor(label), text),
         tail, state.detail === undefined ? undefined : paint(theme, state.color, state.detail), labelWidth, 0);
     };
@@ -351,11 +357,12 @@ class LiveThreadGroup implements Component {
 
 /**
  * 独立状态行：纯文本不上色，只统计运行中／排队／暂停／接管。
- * 没有活跃线程时返回 undefined，调用方据此清空（对齐原仓库 formatRunningStatus）。
+ * 常驻 `← agents` 入口；没有活跃线程时只剩入口（统计部分对齐原仓库 formatRunningStatus）。
  */
-export function formatThreadStatus(threads: readonly ThreadView[]): string | undefined {
+export function formatThreadStatus(threads: readonly ThreadView[]): string {
+  const entry = "← agents";
   const active = threads.filter(isActiveThread);
-  if (active.length === 0) return undefined;
+  if (active.length === 0) return entry;
   const count = (match: (thread: ThreadView) => boolean) => active.filter(match).length;
   const running = count((thread) => thread.state === "running");
   const queued = count((thread) => thread.state === "starting");
@@ -368,7 +375,7 @@ export function formatThreadStatus(threads: readonly ThreadView[]): string | und
   if (takeover > 0) parts.push(`${takeover} 接管`);
   const model = sharedModel(active);
   if (model) parts.push(sanitizeForTerminal(model));
-  return `子代理 ${parts.join(" · ")}`;
+  return `子代理 ${[...parts, entry].join(" · ")}`;
 }
 
 /** 只渲染至少含一个活跃线程的分组；同组已结束的兄弟照常显示。 */
