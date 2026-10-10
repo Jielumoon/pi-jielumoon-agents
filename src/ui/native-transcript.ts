@@ -7,7 +7,7 @@ import {
   createFindToolDefinition, createLsToolDefinition, getMarkdownTheme,
   type Theme, type ThemeColor,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Text, stripTerminalSequences, type Component, type TUI } from "@earendil-works/pi-tui";
+import { Container, Text, stripTerminalSequences, truncateToWidth, type Component, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import type { TranscriptSnapshot, TranscriptToolState } from "../types.ts";
 import { toolSummary } from "../tool-summary.ts";
 import type { LoaderStyle } from "../prefs/settings.ts";
@@ -81,6 +81,9 @@ export class NativeTranscript extends Container {
   private disposed = false;
   private renderUI: TUI;
   private definitions: Record<string, ConstructorParameters<typeof ToolExecutionComponent>[4]>;
+  private depths = new Map<Component, number>();
+  private rendered: { component: Component; y: number; height: number; indent: number; width: number }[] = [];
+  private renderedWidth = 0;
 
   constructor(
     ui: TUI,
@@ -97,6 +100,10 @@ export class NativeTranscript extends Container {
       write: createWriteToolDefinition(cwd), grep: createGrepToolDefinition(cwd),
       find: createFindToolDefinition(cwd), ls: createLsToolDefinition(cwd),
     };
+    // 观察器只展示已记录的 diff，不能根据现在的工作目录重新计算编辑预览。
+    const edit = this.definitions.edit!;
+    const renderCall = edit.renderCall!;
+    edit.renderCall = (args, theme, context) => renderCall(args, theme, { ...context, argsComplete: false });
   }
 
   dispose(): void {
@@ -111,6 +118,7 @@ export class NativeTranscript extends Container {
     this.snapshot = snapshot;
     this.showInherited = showInherited;
     this.expanded = expanded;
+    this.rendered = [];
     if (this.generation !== snapshot.generation) {
       this.reset();
       this.generation = snapshot.generation;
@@ -153,10 +161,12 @@ export class NativeTranscript extends Container {
       } else this.applyMessage(entry, expanded, push, placeCall);
     }
     if (snapshot.assistant) this.applyStreaming(snapshot.assistant, expanded, push, placeCall);
+    const stateKeys = new Map<string, string>();
     for (const state of snapshot.tools) {
       const key = pending.get(state.toolCallId)?.at(-1) ??
         (state.state === "completed" && !state.parentToolCallId ? latest.get(state.toolCallId) : undefined) ??
         `live:${state.toolCallId}`;
+      stateKeys.set(state.toolCallId, key);
       this.applyToolState(state, key, expanded, place);
     }
     for (const [id, record] of this.tools) if (!placed.has(id)) {
@@ -164,18 +174,88 @@ export class NativeTranscript extends Container {
       record.component.updateResult({ content: [], isError: false }, false);
       this.tools.delete(id);
     }
-    this.children = next;
+    // 先按本轮组件身份关联，再重排；重复历史调用 ID 不参与当前父链配对。
+    const nested = new Map<Component, Component[]>();
+    const nestedComponents = new Set<Component>();
+    const orphans = new Set<Component>();
+    for (const state of snapshot.tools) {
+      if (!state.parentToolCallId) continue;
+      const child = this.tools.get(stateKeys.get(state.toolCallId)!)!.component;
+      const recordedKey = latest.get(state.parentToolCallId);
+      const recorded = recordedKey ? this.tools.get(recordedKey)?.appliedMessage : undefined;
+      const recordedParent = recorded?.role === "toolResult" &&
+        recorded.nestedCalls?.calls.some((call) => call.id === state.toolCallId);
+      const parentKey = stateKeys.get(state.parentToolCallId) ?? pending.get(state.parentToolCallId)?.at(-1) ??
+        (recordedParent ? recordedKey : undefined);
+      const parent = parentKey ? this.tools.get(parentKey)?.component : undefined;
+      if (!parent) { orphans.add(child); continue; }
+      const members = nested.get(parent) ?? [];
+      members.push(child);
+      nested.set(parent, members);
+      nestedComponents.add(child);
+    }
+    const ordered: Component[] = [];
+    const visited = new Set<Component>();
+    this.depths.clear();
+    const append = (component: Component, depth: number) => {
+      const stack = [{ component, depth }];
+      while (stack.length) {
+        const item = stack.pop()!;
+        if (visited.has(item.component)) continue;
+        visited.add(item.component);
+        ordered.push(item.component);
+        if (item.depth) this.depths.set(item.component, item.depth);
+        const members = nested.get(item.component) ?? [];
+        for (let index = members.length - 1; index >= 0; index--)
+          stack.push({ component: members[index]!, depth: item.depth + 1 });
+      }
+    };
+    for (const component of next) if (!nestedComponents.has(component)) append(component, orphans.has(component) ? 1 : 0);
+    // 损坏或循环的父链仍显示每个工具一次，遍历不依赖递归深度。
+    for (const component of next) if (!visited.has(component)) append(component, 1);
+    this.children = ordered;
   }
 
   render(width: number): string[] {
-    return this.children.flatMap((child) => {
+    const output: string[] = [];
+    this.rendered = [];
+    this.renderedWidth = width;
+    for (const child of this.children) {
+      const depth = this.depths.get(child) ?? 0;
+      const indent = depth ? Math.min(depth * 2 + 2, Math.max(0, width - 1)) : 0;
+      const inner = Math.max(1, width - indent);
+      let lines: string[];
       // 紧凑模式不渲染工具组件本体，只输出一行标题；大段输出不必逐帧重建。
       if (!this.expanded && child instanceof ToolExecutionComponent) {
-        const record = this.byComponent.get(child);
-        if (record) return [this.toolLine(record)];
+        lines = [truncateToWidth(this.toolLine(this.byComponent.get(child)!), inner, "…")];
+        if (depth) lines[0] = lines[0]!.trimStart();
+      } else lines = child.render(inner);
+      this.rendered.push({ component: child, y: output.length, height: lines.length, indent, width: inner });
+      let marked = false;
+      for (const line of lines) {
+        const showMark = depth && !marked && stripTerminalSequences(line).trim();
+        const prefix = showMark && indent >= 2 ? this.theme.fg("dim", `${" ".repeat(indent - 2)}↳ `) : " ".repeat(indent);
+        if (showMark) marked = true;
+        output.push(prefix + line);
       }
-      return child.render(width);
-    });
+    }
+    return output;
+  }
+
+  /** 使用本次实际绘制的行高与缩进转发点击，紧凑标题没有可展开的 SDK 正文。 */
+  handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
+    if (this.disposed || !this.expanded || event.width !== this.renderedWidth || event.y < 0 || event.y >= event.height)
+      return undefined;
+    const target = this.rendered.find((item) => event.y >= item.y && event.y < item.y + item.height);
+    if (!target || event.x < target.indent || event.x >= target.indent + target.width) return undefined;
+    const result = target.component.handleMouse?.({ ...event, x: event.x - target.indent, y: event.y - target.y,
+      width: target.width, height: target.height });
+    if (!result?.handled && !result?.capture && !result?.focus) return undefined;
+    const dispatched = result as Partial<NonNullable<ReturnType<Container["handleMouse"]>>>;
+    return { ...result, handled: true, target: dispatched.target ?? {
+      component: target.component, originX: event.screenX - event.x + target.indent,
+      originY: event.screenY - event.y + target.y, width: target.width, height: target.height,
+    } };
   }
 
   /** 紧凑模式的一行工具标题：状态图标 + 名称 + 参数摘要 + 耗时；运行中转圈，失败红色。 */
@@ -205,6 +285,8 @@ export class NativeTranscript extends Container {
     this.byComponent = new WeakMap();
     this.cleaned = new WeakMap();
     this.streaming = undefined;
+    this.depths.clear();
+    this.rendered = [];
   }
 
   private newToolKey(): string {
@@ -212,14 +294,19 @@ export class NativeTranscript extends Container {
   }
 
   /** 清理终端控制字符。快照对象是冻结的，按身份缓存，同一对象只深拷贝一次。 */
-  private clean<T>(value: T): T {
+  private clean<T>(value: T, seen = new WeakSet<object>(), depth = 0): T {
     if (typeof value === "string") return cleanText(value) as T;
+    if (typeof value === "bigint") return String(value) as T;
     if (!value || typeof value !== "object") return value;
+    if (seen.has(value)) return "[Circular]" as T;
+    if (depth > 64) return "[Nested data omitted]" as T;
     const cached = this.cleaned.get(value);
     if (cached !== undefined) return cached as T;
+    seen.add(value);
     const result = (Array.isArray(value)
-      ? value.map((item) => this.clean(item))
-      : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this.clean(item)]))) as T;
+      ? value.map((item) => this.clean(item, seen, depth + 1))
+      : Object.fromEntries(Object.entries(value).map(([key, item]) => [cleanText(key), this.clean(item, seen, depth + 1)]))) as T;
+    seen.delete(value);
     this.cleaned.set(value, result);
     return result;
   }

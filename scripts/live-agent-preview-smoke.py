@@ -29,7 +29,10 @@ export default function (pi) {
       { role: "assistant", content: [{ type: "text", text: Array.from({ length: 100 }, (_, i) => "记录 " + i).join("\\n\\n") }] },
       { role: "assistant", content: [{ type: "thinking", thinking: "私有推理内容" }, { type: "text", text: "紧凑模式尾部回答" }] },
       { role: "toolResult", toolCallId: "t1", toolName: "bash", content: [{ type: "text", text: "工具输出细节" }], isError: false, timestamp: 0 },
-    ], assistant: null, tools: [{ toolCallId: "t1", toolName: "bash", args: { command: "npm test" }, state: "completed", durationMs: 1234, result: { content: [{ type: "text", text: "工具输出细节" }] } }], inheritedCount: 0, thread: { ...thread } });
+    ], assistant: null, tools: [
+      { toolCallId: "nested", parentToolCallId: "t1", toolName: "read", args: { path: "nested.ts" }, state: "completed", result: { content: [{ type: "text", text: "嵌套输出细节" }] } },
+      { toolCallId: "t1", toolName: "bash", args: { command: "npm test" }, state: "completed", durationMs: 1234, result: { content: [{ type: "text", text: "工具输出细节" }] } },
+    ], inheritedCount: 0, thread: { ...thread } });
     const publish = () => listener?.(snapshot());
     await ctx.ui.custom((tui, theme, _keys, done) => {
       const service = {
@@ -101,9 +104,13 @@ for mode in ('regular', 'fullscreen'):
             assert state['calls'] == []
             assert 'Thinking (collapsed)' in state['frame'] and '私有推理内容' not in state['frame']
             assert '✓ bash npm test · 1.2s' in state['frame'] and '工具输出细节' not in state['frame']
+            assert '  ↳ ✓ read nested.ts' in state['frame'] and '嵌套输出细节' not in state['frame']
+            assert state['frame'].count('nested.ts') == 1
+            assert state['frame'].index('npm test') < state['frame'].index('nested.ts')
             state = send(b't')
             assert state['viewport'].get('detail') == 'full' and '视图:完整' in state['frame']
             assert '私有推理内容' in state['frame'] and '工具输出细节' in state['frame']
+            assert '嵌套输出细节' in state['frame'] and '↳' in state['frame']
             state = send(b't')
             assert state['viewport'].get('detail') == 'compact' and '视图:紧凑' in state['frame']
             assert '私有推理内容' not in state['frame']
@@ -143,7 +150,7 @@ for mode in ('regular', 'fullscreen'):
             assert state['thread'].get('takeover') is not True
             assert not any(call[0] in ('steer', 'stop') for call in state['calls'])
             mouse_check = '、实际滚轮' if mode == 'fullscreen' else '（键盘滚动）'
-            print(f'{mode}: 原生预览全屏、紧凑默认与 t 切换、观察只读、PgUp{mouse_check}、接管输入、Ctrl+T/Ctrl+X 与 Alt+Enter、确认取消、主动释放 PASS', flush=True)
+            print(f'{mode}: 原生预览全屏、紧凑默认与 t 切换、乱序嵌套工具层级及完整输出、观察只读、PgUp{mouse_check}、接管输入、Ctrl+T/Ctrl+X 与 Alt+Enter、确认取消、主动释放 PASS', flush=True)
         finally:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -153,4 +160,3 @@ for mode in ('regular', 'fullscreen'):
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
             os.close(master)
-

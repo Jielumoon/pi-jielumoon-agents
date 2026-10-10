@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { initTheme, UserMessageComponent, AssistantMessageComponent, ToolExecutionComponent,
-  CompactionSummaryMessageComponent, BranchSummaryMessageComponent, BashExecutionComponent, type ThemeColor } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
+  CompactionSummaryMessageComponent, BranchSummaryMessageComponent, BashExecutionComponent, createEditToolDefinition, type ThemeColor } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, visibleWidth, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { NativeTranscript } from "../src/ui/native-transcript.ts";
 import { AGENT_LOADERS, AGENT_PROGRESS_INTERVAL } from "../src/ui/agent-loader.ts";
 import type { TranscriptSnapshot, TranscriptToolState } from "../src/types.ts";
+import { immutableTranscriptValue } from "../src/orch/transcript.ts";
 
 initTheme("dark");
 /** 视图主题只需 fg；返回原文本，颜色断言用记录 token 的版本。 */
@@ -374,4 +377,229 @@ test("紧凑模式不渲染工具组件本体，完整模式仍交给 SDK 展开
   } finally {
     ToolExecutionComponent.prototype.render = original;
   }
+});
+
+test("edit 观察只使用记录中的 diff，参数定稿、详情切换和失败均不读取当前文件", async (t) => {
+  const access = t.mock.method(fs, "access", async () => {});
+  const read = t.mock.method(fs, "readFile", async () => "TODAYS_WORKTREE\n");
+  syncBuiltinESMExports(); // SDK 使用 node:fs/promises 的具名 ESM 导入。
+  // tsx 自身会异步访问缓存目录，只统计被观察的目标文件。
+  const targetCalls = (calls: { arguments: unknown[] }[]) =>
+    calls.filter((call) => String(call.arguments[0]).endsWith("/recorded.ts")).length;
+  const view = new NativeTranscript({ requestRender() {} } as TUI, process.cwd(), plainTheme);
+  const args = { path: "recorded.ts", edits: [{ oldText: "old", newText: "new" }] };
+  const call = { ...assistant(""), content: [{ type: "toolCall" as const, id: "edit", name: "edit", arguments: args }] };
+  try {
+    const native = new ToolExecutionComponent("edit", "control", args, {}, createEditToolDefinition(process.cwd()),
+      { requestRender() {} } as TUI, process.cwd());
+    native.setArgsComplete();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(targetCalls(access.mock.calls), 1, "原生 SDK 对照确实会访问目标文件");
+    assert.equal(targetCalls(read.mock.calls), 1);
+    access.mock.resetCalls();
+    read.mock.resetCalls();
+    view.update(snapshot({ assistant: call }), false, false);
+    view.update(snapshot({ revision: 2, messages: [call] }), false, true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(targetCalls(access.mock.calls), 0, "观察器不能访问当前路径来计算 diff");
+    assert.equal(targetCalls(read.mock.calls), 0);
+    const messages: AgentMessage[] = [call, {
+      role: "toolResult", toolCallId: "edit", toolName: "edit", isError: false, timestamp: 1,
+      content: [{ type: "text", text: "已完成编辑" }], details: { diff: "-1 RECORDED_OLD\n+1 RECORDED_NEW", firstChangedLine: 1 },
+    }];
+    view.update(snapshot({ revision: 3, messages }), false, true);
+    const tools = view.children.filter((child) => child instanceof ToolExecutionComponent);
+    let text = stripTerminalSequences(view.render(100).join("\n"));
+    assert.match(text, /RECORDED_OLD[\s\S]*RECORDED_NEW/);
+    assert.doesNotMatch(text, /TODAYS_WORKTREE|Could not edit file/);
+    view.update(snapshot({ revision: 4, messages }), false, false);
+    assert.match(stripTerminalSequences(view.render(100).join("\n")), /✓ edit recorded.ts/);
+    view.update(snapshot({ revision: 5, messages }), false, true);
+    assert.deepEqual(view.children.filter((child) => child instanceof ToolExecutionComponent), tools);
+    view.update(snapshot({ revision: 6, tools: [{ toolCallId: "failed", toolName: "edit", args,
+      state: "completed", isError: true, result: { content: [{ type: "text", text: "RECORDED_ERROR" }] } }] }), false, true);
+    text = stripTerminalSequences(view.render(100).join("\n"));
+    assert.match(text, /RECORDED_ERROR/);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(targetCalls(access.mock.calls), 0);
+    assert.equal(targetCalls(read.mock.calls), 0);
+  } finally {
+    view.dispose();
+    access.mock.restore();
+    read.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("循环参数和 metadata、BigInt 与过深数据不使观察器崩溃，正常共享引用仍保留", (t) => {
+  const cyclic: Record<string, unknown> = { label: "CYCLIC_LABEL", count: 12n };
+  cyclic.self = cyclic;
+  const array: unknown[] = ["ARRAY_LABEL"];
+  array.push(array);
+  const shared = { text: "SHARED_LABEL\x1b[2J" };
+  const deep: Record<string, unknown> = {};
+  let current = deep;
+  for (let i = 0; i < 100; i++) current = current.next = {};
+  const tools: TranscriptToolState[] = [{ toolCallId: "cyclic", toolName: "custom",
+    args: { cyclic, array, left: shared, right: shared, deep }, state: "completed",
+    result: { content: [{ type: "text", text: "SAFE_OUTPUT" }], details: { cyclic, array } } }];
+  const data = immutableTranscriptValue(snapshot({ tools }));
+  const view = new NativeTranscript({ requestRender() {} } as TUI, process.cwd(), plainTheme);
+  let received: unknown;
+  let receivedResult: Parameters<ToolExecutionComponent["updateResult"]>[0] | undefined;
+  const original = ToolExecutionComponent.prototype.updateArgs;
+  t.mock.method(ToolExecutionComponent.prototype, "updateArgs", function (this: ToolExecutionComponent, args: unknown) {
+    received = args;
+    original.call(this, args);
+  });
+  const updateResult = ToolExecutionComponent.prototype.updateResult;
+  t.mock.method(ToolExecutionComponent.prototype, "updateResult", function (this: ToolExecutionComponent, ...args: Parameters<typeof updateResult>) {
+    receivedResult = args[0];
+    updateResult.apply(this, args);
+  });
+  try {
+    assert.doesNotThrow(() => view.update(data, false, true));
+    const text = stripTerminalSequences(view.render(160).join("\n"));
+    assert.match(text, /CYCLIC_LABEL/);
+    assert.match(text, /\[Circular\]/);
+    assert.match(text, /SAFE_OUTPUT/);
+    assert.doesNotThrow(() => JSON.stringify(receivedResult));
+    assert.match(JSON.stringify(receivedResult?.details), /\[Circular\]/);
+    view.update({ ...data, revision: 2, tools: [{ ...data.tools[0]!, args: { ...data.tools[0]!.args as object } }] }, false, true);
+    const safe = received as { cyclic: { count: unknown; self: unknown }; array: unknown[]; left: unknown; right: unknown };
+    assert.equal(safe.cyclic.count, "12");
+    assert.equal(safe.cyclic.self, "[Circular]");
+    assert.equal(safe.array[1], "[Circular]");
+    assert.deepEqual(safe.left, { text: "SHARED_LABEL" });
+    assert.deepEqual(safe.right, safe.left);
+    assert.match(JSON.stringify(received), /\[Nested data omitted\]/);
+    assert.equal(cyclic.self, cyclic, "不修改原始对象");
+    assert.equal(data.tools[0]!.args !== tools[0]!.args, true);
+    view.update(data, false, false);
+    assert.doesNotThrow(() => view.render(80));
+  } finally { view.dispose(); }
+});
+
+function nestedTools(): TranscriptToolState[] {
+  return [
+    { toolCallId: "grandchild", parentToolCallId: "child", toolName: "read", args: { path: "NESTED_LEAF.ts" },
+      state: "completed", result: { content: [{ type: "text", text: "LEAF_OUTPUT" }] } },
+    { toolCallId: "child", parentToolCallId: "parent", toolName: "bash", args: { command: "NESTED_CHILD" },
+      state: "completed", durationMs: 1234, result: { content: [{ type: "text", text: "CHILD_OUTPUT" }] } },
+    { toolCallId: "other", toolName: "read", args: { path: "UNRELATED.ts" }, state: "completed",
+      result: { content: [{ type: "text", text: "OTHER_OUTPUT" }] } },
+    { toolCallId: "parent", toolName: "bash", args: { command: "NESTED_PARENT" }, state: "running",
+      result: { content: [{ type: "text", text: "PARENT_OUTPUT" }] } },
+  ];
+}
+
+test("嵌套工具通知乱序时按父子层级展示，紧凑一行与完整输出均只出现一次", () => {
+  const view = new NativeTranscript({ requestRender() {} } as TUI, process.cwd(), plainTheme);
+  const data = snapshot({ tools: nestedTools() });
+  try {
+    for (const full of [false, true, false]) {
+      view.update(data, false, full);
+      const rows = view.render(100).map(stripTerminalSequences);
+      const text = rows.join("\n");
+      assert.ok(text.indexOf("NESTED_PARENT") < text.indexOf("NESTED_CHILD"));
+      assert.ok(text.indexOf("NESTED_CHILD") < text.indexOf("NESTED_LEAF.ts"));
+      assert.match(rows.find((line) => line.includes("NESTED_CHILD"))!, /^  ↳ /);
+      assert.match(rows.find((line) => line.includes("NESTED_LEAF.ts"))!, /^    ↳ /);
+      for (const label of ["NESTED_PARENT", "NESTED_CHILD", "NESTED_LEAF.ts", "UNRELATED.ts"])
+        assert.equal(text.split(label).length - 1, 1);
+      if (full) assert.match(text, /CHILD_OUTPUT[\s\S]*LEAF_OUTPUT/);
+      else {
+        assert.equal(rows.length, 4);
+        assert.doesNotMatch(text, /CHILD_OUTPUT|LEAF_OUTPUT/);
+        assert.match(text, /✓ bash NESTED_CHILD · 1\.2s/);
+      }
+      assert.ok(rows.every((line) => visibleWidth(line) <= 100));
+    }
+    const components = [...view.children];
+    view.update({ ...data, revision: 2 }, false, false);
+    assert.deepEqual(view.children, components, "重排不重建 SDK 组件");
+  } finally { view.dispose(); }
+});
+
+test("缺少父调用及循环父链仍显示每个工具一次，不递归挂死", () => {
+  const view = new NativeTranscript({ requestRender() {} } as TUI, process.cwd(), plainTheme);
+  try {
+    const tools: TranscriptToolState[] = [
+      { toolCallId: "orphan", parentToolCallId: "missing", toolName: "read", args: { path: "ORPHAN.ts" }, state: "completed" },
+      { toolCallId: "a", parentToolCallId: "b", toolName: "read", args: { path: "CYCLE_A.ts" }, state: "completed" },
+      { toolCallId: "b", parentToolCallId: "a", toolName: "read", args: { path: "CYCLE_B.ts" }, state: "completed" },
+    ];
+    view.update(snapshot({ tools }), false, false);
+    const rows = view.render(100).map(stripTerminalSequences);
+    assert.equal(rows.length, 3);
+    assert.match(rows.find((line) => line.includes("ORPHAN.ts"))!, /↳/);
+    for (const label of ["ORPHAN.ts", "CYCLE_A.ts", "CYCLE_B.ts"])
+      assert.equal(rows.join("\n").split(label).length - 1, 1);
+  } finally { view.dispose(); }
+});
+
+test("嵌套工具归当前轮次父组件，重复历史 ID 和继承折叠不串用", () => {
+  const view = new NativeTranscript({ requestRender() {} } as TUI, process.cwd(), plainTheme);
+  const old = { ...assistant(""), content: [{ type: "toolCall" as const, id: "parent", name: "bash", arguments: { command: "OLD_PARENT" } }] };
+  const messages: AgentMessage[] = [old, { role: "toolResult", toolCallId: "parent", toolName: "bash",
+    content: [{ type: "text", text: "OLD_OUTPUT" }], isError: false, timestamp: 0 }];
+  const current = { ...old, content: [{ type: "toolCall" as const, id: "parent", name: "bash", arguments: { command: "CURRENT_PARENT" } }] };
+  const tools = nestedTools().filter((tool) => tool.toolCallId === "child" || tool.toolCallId === "parent")
+    .map((tool) => tool.toolCallId === "parent" ? { ...tool, args: { command: "CURRENT_PARENT" } } : tool);
+  try {
+    for (const inherited of [true, false, true]) {
+      view.update(snapshot({ messages, assistant: current, tools, inheritedCount: 2 }), inherited, false);
+      const rows = view.render(100).map(stripTerminalSequences);
+      const text = rows.join("\n");
+      assert.match(text, /CURRENT_PARENT\n  ↳ ✓ bash NESTED_CHILD/);
+      assert.equal(text.split("NESTED_CHILD").length - 1, 1);
+      if (inherited) assert.ok(text.indexOf("OLD_PARENT") < text.indexOf("CURRENT_PARENT"));
+      else assert.doesNotMatch(text, /OLD_PARENT/);
+    }
+  } finally { view.dispose(); }
+});
+
+test("嵌套父调用暂缺时不挂到旧轮次同 ID，落盘父调用须有记录证明才能关联", () => {
+  const view = new NativeTranscript({ requestRender() {} } as TUI, process.cwd(), plainTheme);
+  const old: AgentMessage = { ...assistant(""), content: [{ type: "toolCall", id: "parent", name: "read", arguments: { path: "OLD_PARENT.ts" } }] };
+  const result: Extract<AgentMessage, { role: "toolResult" }> = { role: "toolResult", toolCallId: "parent", toolName: "read",
+    content: [], isError: false, timestamp: 0 };
+  const tools = nestedTools().filter((tool) => tool.toolCallId === "child");
+  const messages = [old, result, plain("BETWEEN_ROUNDS")];
+  try {
+    view.update(snapshot({ messages, tools }), false, false);
+    let text = stripTerminalSequences(view.render(100).join("\n"));
+    assert.ok(text.indexOf("BETWEEN_ROUNDS") < text.indexOf("NESTED_CHILD"), "不能把新调用搬到旧历史工具下方");
+    const recorded = { ...result, nestedCalls: { complete: true,
+      calls: [{ id: "child", name: "bash", arguments: { command: "NESTED_CHILD" }, status: "ok" as const }] } };
+    view.update(snapshot({ revision: 2, messages: [old, recorded, plain("BETWEEN_ROUNDS")], tools }), false, false);
+    text = stripTerminalSequences(view.render(100).join("\n"));
+    assert.ok(text.indexOf("NESTED_CHILD") < text.indexOf("BETWEEN_ROUNDS"), "已落盘的真实父调用下方仍展示实时子调用");
+  } finally { view.dispose(); }
+});
+
+test("完整模式嵌套工具点击按渲染行和缩进路由，紧凑模式不调用工具组件鼠标处理", (t) => {
+  const view = new NativeTranscript({ requestRender() {} } as TUI, process.cwd(), plainTheme);
+  const clicks: Array<{ component: ToolExecutionComponent; event: TuiMouseEvent }> = [];
+  t.mock.method(ToolExecutionComponent.prototype, "handleMouse", function (this: ToolExecutionComponent, event: TuiMouseEvent) {
+    clicks.push({ component: this, event });
+    return { handled: true };
+  });
+  const data = snapshot({ tools: nestedTools() });
+  try {
+    view.update(data, false, true);
+    const rows = view.render(100).map(stripTerminalSequences);
+    const row = rows.findIndex((line) => line.includes("NESTED_CHILD"));
+    const event: TuiMouseEvent = { type: "click", button: "left", x: 10, y: row, screenX: 10, screenY: row,
+      width: 100, height: rows.length, shift: false, alt: false, ctrl: false };
+    assert.equal(view.handleMouse(event)?.handled, true);
+    assert.equal(clicks.length, 1);
+    assert.equal(clicks[0]!.event.x, 6);
+    assert.equal(clicks[0]!.event.width, 96);
+    assert.equal(clicks[0]!.component, view.children.find((child) => child.render(96).some((line) => stripTerminalSequences(line).includes("NESTED_CHILD"))));
+    view.update(data, false, false);
+    const compact = view.render(100).map(stripTerminalSequences);
+    view.handleMouse({ ...event, y: compact.findIndex((line) => line.includes("NESTED_CHILD")), height: compact.length });
+    assert.equal(clicks.length, 1);
+  } finally { view.dispose(); }
 });
