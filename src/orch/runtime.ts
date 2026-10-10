@@ -23,6 +23,7 @@ import {
 } from "./mailbox.ts";
 import { selectTools } from "../prefs/config.ts";
 import { TranscriptChannel } from "./transcript.ts";
+import { toolSummary } from "../tool-summary.ts";
 import { parentPath } from "./paths.ts";
 import type { InheritedToolSource } from "./inherited-tools.ts";
 import type { ModelSelectionMode, ToolFilteringMode } from "../prefs/settings.ts";
@@ -711,14 +712,54 @@ export function createDriverFactory(
       // A restored compaction has replaced the original inherited prefix.
       session.messages.some((message) => message.role === "compactionSummary") ? 0 : inheritedCount,
     );
+    // 活动只跟随未结束的流或工具；并行、嵌套调用结束时退回仍在执行的调用。
+    let assistantActivity = "";
+    const activeTools = new Map<string, string>();
+    const emitActivity = () => emit("activity", [...activeTools.values()].at(-1) ?? assistantActivity);
     const unsubscribe = session.subscribe((event) => {
       transcript.accept(event);
-      if (event.type === "tool_execution_start") emit("activity", `Tool: ${event.toolName}`);
-      if (event.type === "tool_execution_end")
-        emit(
-          event.isError ? "error" : "activity",
-          `Tool ${event.toolName}: ${event.isError ? "failed" : "finished"}`,
-        );
+      switch (event.type) {
+        case "agent_start":
+        case "agent_end":
+        case "agent_settled":
+          assistantActivity = "";
+          activeTools.clear();
+          emitActivity();
+          break;
+        case "message_start":
+        case "message_end":
+          if (event.message.role === "assistant") {
+            assistantActivity = "";
+            emitActivity();
+          }
+          break;
+        case "message_update":
+          if (event.message.role === "assistant") {
+            const type = event.assistantMessageEvent.type;
+            const activity = type === "thinking_start" || type === "thinking_delta" ? "thinking"
+              : type === "text_start" || type === "text_delta" ? "回复中" : "";
+            if (assistantActivity !== activity) {
+              assistantActivity = activity;
+              emitActivity();
+            }
+          }
+          break;
+        case "tool_execution_start":
+        case "tool_execution_update": {
+          // 工具输出可异步送达，结束后的迟到更新不能重新激活调用。
+          if (event.type === "tool_execution_update" && !activeTools.has(event.toolCallId)) break;
+          const activity = [event.toolName, toolSummary(event.toolName, event.args)].filter(Boolean).join(" ");
+          if (activeTools.get(event.toolCallId) !== activity) {
+            activeTools.set(event.toolCallId, activity);
+            emitActivity();
+          }
+          break;
+        }
+        case "tool_execution_end":
+          activeTools.delete(event.toolCallId);
+          emitActivity();
+          break;
+      }
       if (
         (event.type === "message_update" || event.type === "message_end") &&
         event.message.role === "assistant" &&
@@ -748,11 +789,6 @@ export function createDriverFactory(
             outputTokens: settledOutput,
             costUsd: settledCost,
           });
-          const text = event.message.content
-            .filter((block) => block.type === "text")
-            .map((block) => block.text)
-            .join("");
-          if (text) emit("activity", text);
         }
       }
     });

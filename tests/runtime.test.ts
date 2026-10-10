@@ -25,6 +25,8 @@ import {
   MAILBOX_FIELD,
 } from "../src/orch/mailbox.ts";
 import { createDriverFactory } from "../src/orch/runtime.ts";
+import { ThreadManager } from "../src/orch/manager.ts";
+import { renderThreadWidget } from "../src/ui/jl/renderers.ts";
 import type { AgentDriver, DriverEvent, DriverOptions, TranscriptSnapshot } from "../src/types.ts";
 import type { ModelSelectionMode, ToolFilteringMode } from "../src/prefs/settings.ts";
 
@@ -352,6 +354,113 @@ test("isolated real SDK driver without credentials", async (t) => {
         }
       },
     );
+
+    await t.test("实时活动随 thinking 和文字流切换，定稿不把回复留在 widget", async () => {
+      const activities: string[] = [];
+      const widgets: string[] = [];
+      const manager = new ThreadManager({
+        rootSnapshot: () => [],
+        getType: () => options().type,
+        toolsFor: () => [],
+        onEvent() {},
+        createDriver: (opts) => create({
+          ...opts,
+          onEvent(event) {
+            opts.onEvent(event);
+            if (event.kind === "activity") {
+              activities.push(event.text);
+              widgets.push(renderThreadWidget([manager.get(opts.path)], 160).join("\n"));
+            }
+          },
+        }),
+      });
+      const empty = { ...answer(""), content: [], stopReason: "pending" as const };
+      const thinking: AssistantMessage = { ...empty, content: [{ type: "thinking", thinking: "检查活动切换" }] };
+      const replying: AssistantMessage = { ...thinking, content: [...thinking.content, { type: "text", text: "正文保持完整" }] };
+      const final: AssistantMessage = { ...replying, stopReason: "stop" };
+      scripted = (stream) => {
+        stream.push({ type: "start", partial: empty });
+        stream.push({ type: "thinking_start", contentIndex: 0, partial: thinking });
+        stream.push({ type: "thinking_delta", contentIndex: 0, delta: "检查", partial: thinking });
+        stream.push({ type: "thinking_delta", contentIndex: 0, delta: "活动切换", partial: thinking });
+        stream.push({ type: "thinking_end", contentIndex: 0, content: "检查活动切换", partial: thinking });
+        stream.push({ type: "text_start", contentIndex: 1, partial: replying });
+        stream.push({ type: "text_delta", contentIndex: 1, delta: "正文", partial: replying });
+        stream.push({ type: "text_delta", contentIndex: 1, delta: "保持完整", partial: replying });
+        stream.push({ type: "text_end", contentIndex: 1, content: "正文保持完整", partial: replying });
+        stream.push({ type: "done", reason: "stop", message: final });
+        stream.end(final);
+      };
+      try {
+        const result = await manager.spawn("/root", { path: "live-activity", type: "worker", task: "检查实时活动" });
+        assert.equal(result.state, "completed");
+        assert.equal(result.output, "正文保持完整");
+        assert.deepEqual(activities.filter((value, index) => index === 0 || value !== activities[index - 1]),
+          ["", "thinking", "", "回复中", ""]);
+        assert.equal(activities.filter((value) => value === "thinking").length, 1, "同一阶段不按 token 重发活动");
+        assert.equal(activities.filter((value) => value === "回复中").length, 1);
+        assert.match(widgets[activities.indexOf("thinking")]!, /运行中 thinking/);
+        assert.match(widgets[activities.indexOf("回复中")]!, /运行中 回复中/);
+        assert.match(widgets.at(-1)!, /运行中\s*$/);
+        assert.doesNotMatch(widgets.join("\n"), /正文保持完整|检查活动切换/);
+      } finally {
+        await manager.shutdown();
+      }
+    });
+
+    await t.test("工具活动只显示仍在执行的调用，参数简短且结束或失败立即清除", async (t) => {
+      const activity: DriverEvent[] = [];
+      const subscribe = t.mock.method(AgentSession.prototype, "subscribe");
+      const driver = await create(options({ path: "/root/tool-activity", onEvent: (event) => activity.push(event) }));
+      const accept = subscribe.mock.calls.at(-1)!.arguments[0];
+      subscribe.mock.restore();
+      const latest = () => activity.filter((event) => event.kind === "activity" || event.kind === "error").at(-1);
+      const expect = (text: string) => assert.deepEqual(latest(), { kind: "activity", text });
+      const result = { content: [{ type: "text" as const, text: "工具输出不作活动文案" }], details: undefined };
+      const finish = (toolCallId: string, toolName: string, isError = false) =>
+        accept({ type: "tool_execution_end", toolCallId, toolName, result, isError });
+
+      accept({ type: "tool_execution_start", toolCallId: "shell", toolName: "bash", args: { command: "npm\n  test" } });
+      expect("bash npm test");
+      accept({ type: "tool_execution_update", toolCallId: "shell", toolName: "bash", args: { command: "npm test" }, partialResult: result });
+      expect("bash npm test");
+      accept({ type: "tool_execution_start", toolCallId: "read", toolName: "read", args: { path: "src/index.ts" } });
+      expect("read src/index.ts");
+      finish("shell", "bash");
+      expect("read src/index.ts");
+      finish("read", "read", true);
+      expect("");
+      accept({ type: "tool_execution_update", toolCallId: "read", toolName: "read", args: { path: "src/index.ts" }, partialResult: result });
+      expect(""); // 已结束工具的迟到输出不能重新激活活动。
+
+      accept({ type: "tool_execution_start", toolCallId: "parent", toolName: "bash", args: { command: "npm run check" } });
+      accept({ type: "tool_execution_start", toolCallId: "nested", parentToolCallId: "parent", toolName: "agent_update", args: { message: "正在检查活动" } });
+      expect("agent_update 正在检查活动");
+      finish("nested", "agent_update");
+      expect("bash npm run check");
+      finish("parent", "bash");
+      expect("");
+
+      const cases = [
+        { toolName: "grep", args: { path: "src", pattern: "lastActivity" }, text: "grep lastActivity" },
+        { toolName: "write", args: { path: "note.md", content: "大段文件正文不应显示" }, text: "write note.md" },
+        { toolName: "custom", args: { query: "查询\t内容" }, text: "custom 查询 内容" },
+        { toolName: "bash", args: { command: `\x1b[31m${"x".repeat(160)}\x1b[0m` }, text: `bash ${"x".repeat(119)}…` },
+        { toolName: "probe", args: {}, text: "probe" },
+      ];
+      for (const { toolName, args, text } of cases) {
+        accept({ type: "tool_execution_start", toolCallId: "reused", toolName, args });
+        expect(text);
+        finish("reused", toolName);
+        expect("");
+      }
+      accept({ type: "tool_execution_start", toolCallId: "aborted", toolName: "bash", args: { command: "sleep 10" } });
+      accept({ type: "agent_settled", aborted: true });
+      expect("");
+      assert.ok(activity.every((event) => event.kind !== "error"), "工具错误留在 transcript，不冒充当前活动或线程失败");
+      assert.doesNotMatch(JSON.stringify(activity), /finished|failed|工具输出不作活动文案|大段文件正文不应显示/);
+      driver.dispose();
+    });
 
     await t.test(
       "read-only observation attaches mid-assistant stream and retains inherited metadata",

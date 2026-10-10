@@ -3,7 +3,7 @@ import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from
 import type { ThreadService, ThreadView } from "../types.ts";
 import type { LoaderStyle } from "../prefs/settings.ts";
 import { dialogHeight, dialogText, frameDialog, type DialogHost } from "./dialog.ts";
-import { threadState } from "./jl/renderers.ts";
+import { labelColor, threadMark, threadState } from "./jl/renderers.ts";
 import { agentProgressIcon, agentTypeLabel } from "./ui.ts";
 
 const FILTERS = ["全部", "工作中", "等你处理", "已完成"] as const;
@@ -146,8 +146,16 @@ export class AgentTaskCenter {
       for (const [i, task] of members.entries()) {
         const active = task.path === this.state.selectedPath;
         const status = threadState(task);
-        const label = `${active ? "›" : " "} ${i === members.length - 1 ? "└─" : "├─"} ${name(task.path)}`;
-        rows.push({ path: task.path, line: `${this.theme.fg(active ? "accent" : "text", fit(label, taskWidth))} ${this.theme.fg(status.color, fit(task.takeover ? "接管" : status.text, statusWidth))} ${this.theme.fg("dim", fit(updated(task), timeWidth))}` });
+        const mark = threadMark(task);
+        const taskName = name(task.path);
+        const label = [
+          this.theme.fg("accent", active ? "›" : " "),
+          this.theme.fg("borderMuted", i === members.length - 1 ? "└─" : "├─"),
+          this.theme.fg(labelColor(taskName), taskName),
+          ...(task.takeover ? [this.theme.fg("warning", "接管")] : []),
+        ].join(" ");
+        const state = `${this.theme.fg(mark.color, mark.symbol)} ${this.theme.fg(status.color, status.text)}`;
+        rows.push({ path: task.path, line: `${fit(label, taskWidth)} ${fit(state, statusWidth)} ${this.theme.fg("dim", fit(updated(task), timeWidth))}` });
       }
     }
     if (!tasks.length) rows.push({ line: this.theme.fg("muted", "没有匹配的任务") });

@@ -3,6 +3,7 @@ import test from "node:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { AgentTaskCenter, type TaskCenterState } from "../src/ui/agent-task-center.ts";
+import { labelColor, renderThreadWidget } from "../src/ui/jl/renderers.ts";
 import type { ThreadService, ThreadView } from "../src/types.ts";
 
 const theme = { fg: (_color: string, text: string) => text } as unknown as Theme;
@@ -10,13 +11,68 @@ function thread(path: string, patch: Partial<ThreadView> = {}): ThreadView {
   return { path, parent: null, owner: "/root", type: "worker", state: "running", task: `提示 ${path}`,
     status: "最近状态", model: "demo/model", thinkingLevel: "high", createdAt: 0, updatedAt: Date.now(), ...patch };
 }
-function launch(threads: ThreadView[], width = 120, state: TaskCenterState = { selectedPath: threads[0]?.path ?? "/root" }) {
+function launch(threads: ThreadView[], width = 120, state: TaskCenterState = { selectedPath: threads[0]?.path ?? "/root" }, viewTheme = theme) {
   const entered: (string | undefined)[] = [];
-  const view = new AgentTaskCenter({ requestRender() {}, terminal: { rows: 24 } }, theme,
+  const view = new AgentTaskCenter({ requestRender() {}, terminal: { rows: 24 } }, viewTheme,
     { list: () => threads } as ThreadService, state, (path) => entered.push(path), () => {}, () => {}, true);
-  const render = () => view.render(width).map(stripTerminalSequences);
-  return { view, state, entered, render };
+  const renderRaw = () => view.render(width);
+  const render = () => renderRaw().map(stripTerminalSequences);
+  return { view, state, entered, render, renderRaw };
 }
+
+const colors = ["accent", "text", "dim", "muted", "border", "borderMuted", "warning", "success", "error",
+  "syntaxFunction", "syntaxType", "syntaxString", "syntaxKeyword", "syntaxVariable", "syntaxNumber"];
+const coloredTheme = { fg: (color: string, text: string) =>
+  `\x1b[38;5;${16 + colors.indexOf(color)}m${text}\x1b[39m` } as unknown as Theme;
+
+test("任务中心与 widget 同名同色，六种状态保留相同图标及语义色，选中不覆盖线程色", () => {
+  const cases = [
+    { name: "wait", state: "starting", symbol: "○", text: "待启动", color: "dim" },
+    { name: "run", state: "running", symbol: "●", text: "运行中", color: "accent" },
+    { name: "pause", state: "paused", symbol: "Ⅱ", text: "已暂停", color: "warning" },
+    { name: "done", state: "completed", symbol: "✓", text: "已完成", color: "success" },
+    { name: "error", state: "failed", symbol: "✗", text: "失败", color: "error" },
+    { name: "stop", state: "stopped", symbol: "⊘", text: "已停止", color: "muted" },
+  ] as const;
+  const tasks = cases.map(({ name, state }) => thread(`/root/${name}`, { parent: "/root", state }));
+  const widget = renderThreadWidget(tasks, 240, coloredTheme).join("\n");
+  for (const width of [48, 120]) {
+    const live = launch(tasks, width, { selectedPath: tasks[0]!.path }, coloredTheme);
+    for (let selection = 0; selection < 2; selection++) {
+      const lines = live.renderRaw();
+      for (const { name, symbol, text, color } of cases) {
+        const row = lines.find((line) => stripTerminalSequences(line).includes(`─ ${name}`))!;
+        const paintedName = coloredTheme.fg(labelColor(name), name);
+        assert.ok(row.includes(paintedName), `${width} 列 ${name} 保留名字色`);
+        // widget 会在名字色块内补齐标签列，比较前景色及文字即可。
+        assert.ok(widget.includes(paintedName.replace(/\x1b\[39m$/, "")), `${name} 与 widget 同色`);
+        assert.ok(row.includes(coloredTheme.fg(color, symbol)), `${name} 状态图标着色`);
+        assert.ok(row.includes(coloredTheme.fg(color, text)), `${name} 状态文字着色`);
+        assert.ok(widget.includes(coloredTheme.fg(color, symbol)));
+      }
+      assert.ok(lines.every((line) => visibleWidth(line) === width), "ANSI 配色不改变列宽");
+      assert.ok(lines.some((line) => line.includes(coloredTheme.fg("accent", "›"))), "选中由独立光标标记");
+      live.view.handleInput("\x1b[B");
+    }
+  }
+});
+
+test("接管徽标使用 warning 色并保留实际运行或完成状态", () => {
+  const tasks = [thread("/run", { takeover: true }), thread("/done", { state: "completed", takeover: true })];
+  for (const width of [40, 48, 120]) {
+    const live = launch(tasks, width, { selectedPath: "/run" }, coloredTheme);
+    const lines = live.renderRaw();
+    const running = lines.find((line) => stripTerminalSequences(line).includes("─ run"))!;
+    const done = lines.find((line) => stripTerminalSequences(line).includes("─ done"))!;
+    assert.ok(running.includes(coloredTheme.fg("warning", "接管")));
+    assert.ok(done.includes(coloredTheme.fg("warning", "接管")));
+    assert.ok(running.includes(coloredTheme.fg("accent", "●")));
+    assert.ok(running.includes(coloredTheme.fg("accent", "运行中")));
+    assert.ok(done.includes(coloredTheme.fg("success", "✓")));
+    assert.ok(done.includes(coloredTheme.fg("success", "已完成")));
+    assert.ok(lines.every((line) => visibleWidth(line) === width));
+  }
+});
 
 test("任务中心按真实父线程分组，三列及详情不跨会话列表", () => {
   const live = launch([thread("/long-a"), thread("/long-a/inner", { parent: "/long-a", owner: "/long-a" }), thread("/long-b")]);

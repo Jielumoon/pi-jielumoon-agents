@@ -9,6 +9,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Text, stripTerminalSequences, type Component, type TUI } from "@earendil-works/pi-tui";
 import type { TranscriptSnapshot, TranscriptToolState } from "../types.ts";
+import { toolSummary } from "../tool-summary.ts";
 import type { LoaderStyle } from "../prefs/settings.ts";
 import { dialogText } from "./dialog.ts";
 import { toolSpinnerFrame } from "./agent-loader.ts";
@@ -23,25 +24,6 @@ const cleanText = (value: string): string =>
 
 /** 隐藏 thinking 时的一行提示，与紧凑模式配套。 */
 const HIDDEN_THINKING_LABEL = "Thinking (collapsed)";
-const SUMMARY_CHARS = 120;
-
-/** 紧凑标题的参数摘要：常用工具取最有辨识度的字段，其余按通用顺序。 */
-function toolSummary(name: string, args: unknown): string {
-  if (!args || typeof args !== "object") return "";
-  const fields = args as Record<string, unknown>;
-  const first = (keys: readonly string[]): string => {
-    for (const key of keys) {
-      const value = fields[key];
-      if (typeof value === "string" && value) return value;
-    }
-    return "";
-  };
-  const raw = name === "bash" || name === "powershell" ? first(["command"])
-    : name === "grep" || name === "find" ? first(["pattern", "path"])
-      : first(["path", "file_path", "pattern", "command"]);
-  const oneLine = cleanText(raw).replace(/\s+/g, " ").trim();
-  return oneLine.length > SUMMARY_CHARS ? `${oneLine.slice(0, SUMMARY_CHARS - 1)}…` : oneLine;
-}
 
 /** 与 bash 渲染器的 `Took 1.2s` 同一格式，紧凑标题与 SDK 展示保持一致。 */
 function formatDuration(ms: number): string {
