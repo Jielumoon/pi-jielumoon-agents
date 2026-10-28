@@ -697,6 +697,11 @@ test("restored transcript observation is read-only and enforces scope", async ()
   assert.equal(observation.snapshot.generation, 1);
   assert.deepEqual(drivers.get("/root/a")?.runs, [], "read-only loading never prompts");
   assert.deepEqual(drivers.get("/root/a")?.steering, []);
+  const retained = drivers.get("/root/a")!;
+  retained.messages.push(user("恢复后的原始记录"));
+  retained.driver.contextSnapshot = () => { throw new Error("尚无模型上下文快照"); };
+  assert.match(await manager.transcript("/root", "a"), /恢复后的原始记录/);
+  assert.deepEqual(retained.runs, [], "查看原始记录不依赖模型快照，也不启动模型");
   await assert.rejects(
     manager.scope("/root/a").observeTranscript!("/root/b", () => {}),
     /descendants/,

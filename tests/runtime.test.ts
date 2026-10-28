@@ -1295,6 +1295,7 @@ test("isolated real SDK driver without credentials", async (t) => {
         driver.dispose();
         const reopened = await create(options({ sessionFile: file }));
         assert.equal(reopened.sessionFile, file);
+        assert.throws(() => reopened.contextSnapshot!(), /尚无.*模型上下文快照/);
         assert.equal(reopened.snapshot().filter((msg) => msg.role === "assistant").length, 3);
         assert.equal(reopened.output(), "");
         await reopened.prompt("resume");
@@ -1354,6 +1355,7 @@ test("isolated real SDK driver without credentials", async (t) => {
       driver.dispose();
       const reopened = await create({ ...pauseOptions, sessionFile: file });
       assert.equal(reopened.sessionFile, file);
+      assert.throws(() => reopened.contextSnapshot!(), /尚无.*模型上下文快照/);
       assert.equal(countMessages(reopened.snapshot(), "custom", "paused mailbox"), 1);
       const resumeRequests = requests.length;
       pause = false;
@@ -1408,6 +1410,7 @@ test("isolated real SDK driver without credentials", async (t) => {
         );
         assert.equal(calls, reopenCalls);
         // The selected leaf restores only its branch.
+        assert.throws(() => reopened.contextSnapshot!(), /尚无.*模型上下文快照/);
         assert.equal(countMessages(reopened.snapshot(), "custom", "future-only history"), 0);
         assert.equal(countMessages(reopened.snapshot(), "user", "same steer"), 0);
         assert.equal(countMessages(reopened.snapshot(), "custom", "running progress"), 0);

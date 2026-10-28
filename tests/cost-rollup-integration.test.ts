@@ -181,6 +181,7 @@ test(
         await reap(session);
         assert.deepEqual(registry(restored).threads, []);
         approximately(total(restored), 0.8); // Reaping must not remove historical spend.
+        await session.agent.transformContext!(session.messages);
         const replacement = await tool<ThreadView>(session, "agent_spawn", {
           path: "worker",
           type: "worker",

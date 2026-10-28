@@ -85,6 +85,7 @@ test(
         const inherited = answer("Inherited parent answer");
         root.appendMessage({ ...inherited, usage: { ...inherited.usage, input: 1000 } });
         let session = await open(root);
+        await session.agent.transformContext!(session.messages);
         const paused = await tool<ThreadView>(session, "agent_spawn", {
           path: "worker",
           type: "offline",
@@ -190,7 +191,7 @@ test(
 );
 
 test(
-  "offline extension restores nested root-scoped transcripts and spawns under an unopened lexical parent",
+  "恢复嵌套线程后，先处理词法父线程上下文再派出携带上下文的子线程",
   { timeout: 30000 },
   async () => {
     const ROOT = "marker:root:ancestor";
@@ -219,6 +220,9 @@ test(
         agentFiles: { offline: offlineAgent },
         managerSettings: { maxLevels: 4 },
         onRequest(request) {
+          if (request.path === "/root/team/reviewer") {
+            return { ...answer("父线程上下文已就绪"), model: request.modelId };
+          }
           assert.equal(request.path, CHILD_PATH);
           return { ...answer(CHILD_OUTPUT), model: request.modelId };
         },
@@ -304,6 +308,8 @@ test(
         assert.equal(restored.get("/root/sibling")?.status, "Need sibling input");
         assert.equal(requests.length, 0, "restore and status reads stay offline");
 
+        await tool(session, "agent_steer", { path: "/root/team/reviewer", message: "准备继承上下文" });
+        await tool(session, "agent_wait", { path: "/root/team/reviewer" });
         const spawned = await tool<ThreadView>(session, "agent_spawn", {
           path: CHILD_PATH,
           type: "offline",
@@ -316,16 +322,16 @@ test(
           SessionManager.open(spawned.sessionFile!).getHeader()?.parentSession,
           reviewerFile,
         );
-        assert.equal(requests.length, 1, "only the new child prompt uses the provider");
-        assert.equal(requests[0].lexicalParent, "/root/team/reviewer");
-        assert.equal(requests[0].modelId, "offline-alt", "inherits the lexical parent's model");
+        assert.equal(requests.length, 2, "父线程先生成投影，再启动子线程");
+        assert.equal(requests[1].lexicalParent, "/root/team/reviewer");
+        assert.equal(requests[1].modelId, "offline-alt", "inherits the lexical parent's model");
         assertMarkers(
-          requests[0].messagesText,
+          requests[1].messagesText,
           [ROOT, TEAM, REVIEWER],
           [ROOT_LATER, SIBLING, CHECKER],
         );
         await new Promise((resolve) => setImmediate(resolve));
-        assert.equal(requests.length, 1, "delivery into the parent transcript stays offline");
+        assert.equal(requests.length, 2, "delivery into the parent transcript stays offline");
         await close(session);
 
         const durable = registry(SessionManager.open(parentFile));
@@ -414,6 +420,7 @@ test(
         assert.equal(notificationCount(reopened, SEEDED_MAILBOX_ID), 1);
         assert.equal(requests.length, 0, "reopening does not duplicate seeded mailbox delivery");
 
+        await session.agent.transformContext!(session.messages);
         const first = await tool<ThreadView>(session, "agent_spawn", {
           path: "worker",
           type: "offline",

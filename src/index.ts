@@ -15,6 +15,7 @@ import {
   offerAgentImport,
 } from "./prefs/agent-import.ts";
 import { ThreadManager } from "./orch/manager.ts";
+import { ModelContextSnapshot } from "./orch/context-snapshot.ts";
 import { loadManagerSettings } from "./prefs/settings.ts";
 import { configureAgents } from "./ui/settings-ui.ts";
 import { AgentNavigationController } from "./ui/status-ui.ts";
@@ -68,6 +69,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
     includeProject: false,
   });
   let manager: ThreadManager | undefined;
+  let rootContextSnapshot = new ModelContextSnapshot();
   let costLedger = new CostLedger();
   const costFooter = new CostFooterController(
     pi,
@@ -627,6 +629,9 @@ export default function piSubagent(pi: ExtensionAPI): void {
     if (store.diagnostics.length) context?.ui.notify(store.diagnostics.join("\n"), "warning");
   });
   syncTools();
+  pi.on("context_with_system", (event, ctx) => {
+    rootContextSnapshot.capture(event.messages, ctx.sessionManager);
+  });
   pi.on("before_agent_start", async (event, ctx) => {
     // Re-verify on every turn: the Labs opt-in AND live checklist eligibility must both hold.
     const prompt = subagentPrompt(
@@ -664,6 +669,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
       if (errors.length && ctx.hasUI) ctx.ui.notify(errors.join("\n"), "warning");
     }
     inheritedTools.reset();
+    rootContextSnapshot = new ModelContextSnapshot();
     // pi-checklist reseeds its own state on these same lifecycle events.
     checklistMirror.reset(ctx);
     context = ctx;
@@ -687,7 +693,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
     const instance = new ThreadManager({
       ...limits,
       createDriver: driverFactory,
-      rootSnapshot: () => buildSessionContext(requireContext().sessionManager.getBranch()).messages,
+      rootSnapshot: () => rootContextSnapshot.read(requireContext().sessionManager),
       getType: (name) => store.get(name),
       toolsFor,
       onEventError: (error, event) => {

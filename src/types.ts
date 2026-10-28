@@ -150,6 +150,8 @@ export interface AgentDriver {
   steer(message: string, origin?: ThreadOrigin): Promise<void>;
   followUp(message: string, origin?: ThreadOrigin): Promise<void>;
   snapshot(): AgentMessage[];
+  /** 用于继承的模型上下文及新增尾部；缺省时使用无投影驱动的原始快照。 */
+  contextSnapshot?(): AgentMessage[];
   observeTranscript?(listener: TranscriptListener): TranscriptObservation;
   output(): string;
   abort(): Promise<void>;

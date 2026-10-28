@@ -30,6 +30,7 @@ import { selectTools } from "../prefs/config.ts";
 import { TranscriptChannel } from "./transcript.ts";
 import { toolSummary } from "../tool-summary.ts";
 import { parentPath } from "./paths.ts";
+import { ModelContextSnapshot } from "./context-snapshot.ts";
 import { discoverSubagentExtensions, selectSubagentExtensions } from "./extensions.ts";
 import type { InheritedToolSource } from "./inherited-tools.ts";
 import type {
@@ -846,6 +847,14 @@ export function createDriverFactory(
       throw error;
     }
     diagnosticsInitialized = true;
+    const contextSnapshot = new ModelContextSnapshot();
+    if (!options.sessionFile) contextSnapshot.capture(session.messages, sessionManager);
+    const transformContext = session.agent.transformContext;
+    session.agent.transformContext = async (messages, signal) => {
+      const projected = transformContext ? await transformContext(messages, signal) : messages;
+      contextSnapshot.capture(projected, sessionManager);
+      return projected;
+    };
     const streamFunction = session.agent.streamFunction;
     session.agent.streamFunction = async (requestModel, context, streamOptions) => {
       // SDK prompt 也有异步准备；空闲时 abort 不会取消其稍后创建的 core run。
@@ -1108,6 +1117,9 @@ export function createDriverFactory(
       },
       snapshot() {
         return structuredClone(session.messages);
+      },
+      contextSnapshot() {
+        return contextSnapshot.read(sessionManager);
       },
       observeTranscript(listener) {
         assertOpen();

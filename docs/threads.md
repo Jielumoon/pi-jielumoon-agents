@@ -29,6 +29,10 @@ A child starts from a snapshot of its **lexical parent** (the path one level up)
 - **Model/thinking:** inherited from the parent unless the type sets them.
 - **Independent roots** (`/k`) use the main session's model defaults but **none of its history**.
 
+继承内容以父线程最近一次经过 `context` 扩展处理的模型上下文为准，并补上请求后新增的消息。Magic Context 已压缩或隐藏的历史不会再从原始 JSONL 展开；查看原始转录不受影响。
+
+刚载入旧会话、切换分支或原生压缩之后，若尚无当前分支的处理后快照，携带上下文会明确报错。先让父线程运行一轮再派出子线程，或使用独立根路径 `/k`、用户命令 `/agents fresh:<agent> <task>` 启动。
+
 ## States
 
 | Child action           | State       | Parent receives              |

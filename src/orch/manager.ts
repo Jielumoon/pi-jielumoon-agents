@@ -351,7 +351,7 @@ export class ThreadManager {
       parent === "/root"
         ? inheritContext(this.options.rootSnapshot())
         : parentRecord?.driver
-          ? inheritContext(parentRecord.driver.snapshot())
+          ? inheritContext(parentRecord.driver.contextSnapshot?.() ?? parentRecord.driver.snapshot())
           : [];
     const now = Date.now();
     const record: Record = {
@@ -1087,7 +1087,7 @@ export class ThreadManager {
     let ready!: Promise<void>;
     ready = this.ensureDriver(parentRecord, readOnly)
       .then((driver) => {
-        record.inherited = inheritContext(driver.snapshot());
+        record.inherited = inheritContext(driver.contextSnapshot?.() ?? driver.snapshot());
         record.contextPending = false;
         if (record.contextReady === ready) record.contextReady = undefined;
         this.touch(record);

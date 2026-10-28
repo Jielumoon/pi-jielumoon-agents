@@ -85,6 +85,7 @@ for (const [mode, finalRecap] of [["fork", true], ["fresh", false]] as const) {
       const rootManager = SessionManager.create(h.cwd);
       rootManager.appendMessage({ role: "user", content: [{ type: "text", text: "仅 fork 继承的主上下文" }], timestamp: 0 });
       const root = await h.open(rootManager);
+    if (mode === "fork") await root.agent.transformContext!(root.messages);
       await root.extensionRunner.getCommand("agents")!.handler(
         `${mode}:worker 用户任务`, root.extensionRunner.createCommandContext(),
       );
