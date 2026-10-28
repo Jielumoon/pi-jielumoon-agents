@@ -27,6 +27,8 @@ import { DEFAULT_MANAGER_SETTINGS } from "../src/prefs/settings.ts";
 import { bindDialogDriver, createDialogDriver, dialogDriverFor } from "./helpers/dialogDriver.ts";
 import { AGENT_COLORS, ConfigStore, parseAgentType, serializeAgentType } from "../src/prefs/config.ts";
 import {
+  AGENT_PROGRESS_INTERVAL,
+  agentProgressIcon,
   editAgentTypes,
   editorArguments,
   renderThreads,
@@ -120,7 +122,8 @@ function expectedPath(theme: Theme, path: string, color?: string): string {
 /** Zero-metric fixtures only. Counters are the literal unset label, padded, not truncated. */
 function expectedThreadLine(theme: Theme, view: ThreadView, width = 80) {
   const token = view.state === "failed" ? "error" : view.state === "paused" ? "warning" : "accent";
-  const left = `${expectedBadge(theme, view.type, view.color)} ${expectedPath(theme, view.path, view.color)} ${theme.fg(token, `[${sanitizeText(view.state)}]`)} ${sanitizeText(view.status || view.task)}`;
+  const badge = expectedBadge(theme, `${agentProgressIcon(view, false)} ${view.type}`, view.color);
+  const left = `${badge} ${expectedPath(theme, view.path, view.color)} ${theme.fg(token, `[${sanitizeText(view.state)}]`)} ${sanitizeText(view.status || view.task)}`;
   const right = theme.fg("muted", "0s ↑0 ↓0");
   return left + " ".repeat(width - visibleWidth(left) - visibleWidth(right)) + right;
 }
@@ -211,7 +214,8 @@ test("widget counter literals cover duration steps and count boundaries", () => 
   }
 });
 
-test("thread pills use the type color with contrasting text; state colors only the state label", () => {
+test("thread pills use the type color with contrasting text; state colors only the state label", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
   const channels = new Set<0 | 255>();
   for (const theme of [
     darkTheme,
@@ -227,7 +231,7 @@ test("thread pills use the type color with contrasting text; state colors only t
       const line = renderThreads([view], 120, theme)[0]!;
       channels.add(contrastChannel(theme.colors[color]));
       assert.equal(line, expectedThreadLine(theme, view, 120));
-      assert.deepEqual(backgroundCoveredText(line), [" researcher "]);
+      assert.deepEqual(backgroundCoveredText(line), [" | researcher "]);
     }
   }
   assert.ok(channels.has(0), "a light background must use black text");
@@ -258,7 +262,8 @@ test("thread pills use the type color with contrasting text; state colors only t
   assert.ok(!CONTROL.test(stripTerminalSequences(fallback)));
 });
 
-test("widget resolves the theme at render time", () => {
+test("widget resolves the theme at render time", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
   let content: unknown;
   let marker = "first";
   const tokenColor = (name: string) =>
@@ -294,10 +299,10 @@ test("widget resolves the theme at render time", () => {
   assert.doesNotMatch(second, /first</);
   const bg = (name: string) => colorToRgb(tokenColor(name)).r;
   assert.ok(
-    second.includes(`second<bg:${bg("accent")}> fallback </bg> second<fg:accent>/fallback</fg>`),
+    second.includes(`second<bg:${bg("accent")}> | fallback </bg> second<fg:accent>/fallback</fg>`),
   );
   assert.ok(
-    second.includes(`second<bg:${bg("success")}> worker </bg> second<fg:success>/worker</fg>`),
+    second.includes(`second<bg:${bg("success")}> | worker </bg> second<fg:success>/worker</fg>`),
   );
   widget.dispose();
 });
@@ -343,13 +348,17 @@ test("widget timer rerenders live elapsed and does not run when settled or headl
     assert.equal(unrefs, 1);
     assert.match(line(), /7s ↑10 ↓3$/);
     t.mock.timers.tick(1000);
-    assert.equal(renders, 1);
+    assert.equal(renders, Math.floor(1000 / AGENT_PROGRESS_INTERVAL));
     assert.match(line(), /8s ↑10 ↓3$/);
 
     renders = 0;
     updateWidget(ctx, [job({ startedAt: Date.now(), elapsedMs: 65_000 })]);
     t.mock.timers.tick(1000);
-    assert.equal(renders, 1, "replacing a live widget must dispose the previous timer");
+    assert.equal(
+      renders,
+      Math.floor(1000 / AGENT_PROGRESS_INTERVAL),
+      "replacing a live widget must dispose the previous timer",
+    );
     assert.match(line(), /1m6s ↑0 ↓0$/);
 
     renders = 0;
@@ -629,8 +638,8 @@ function pickModels(driver: ReturnType<typeof createDialogDriver>, values: strin
   driver.onChild = (component) => {
     if (typeof component.getMode !== "function") return false;
     for (const value of values) {
-      if (value === "key:ctrl-up") {
-        component.handleInput("\u001B[1;5A");
+      if (value === "key:w") {
+        component.handleInput("w");
         continue;
       }
       const item = component
@@ -808,7 +817,7 @@ test("saving model preferences stores canonical ordered models after add and reo
     pickModels(driver, [
       "openai/gpt-4.1",
       "anthropic/claude-3.7-sonnet",
-      "key:ctrl-up",
+      "key:w",
       "action:done",
     ]);
     await editAgentTypes(ctx, store);
@@ -1512,7 +1521,7 @@ test("bundled tweak-settings saves a sparse .yml and locks prompt and name", asy
     assert.equal(fixture.store.get("coder").customization?.kind, "override");
     assert.equal(
       await readFile(join(userAgentsDir(fixture.agentDir), "coder.yml"), "utf8"),
-      "name: coder\nthinkingLevel: low\n",
+      "thinkingLevel: low\n",
     );
     assert.equal(
       await readFile(join(fixture.bundledDir, "coder.md"), "utf8"),
@@ -1626,4 +1635,185 @@ test("nested tool pickers use the settings draft policy and freshly fetch sessio
     assert.equal(store.get("worker").tools, undefined);
     assertOneOverlay(driver, "nested tool pickers");
   });
+});
+
+test("saving an unchanged bundled settings draft creates an empty overlay and follows updates", async () => {
+  const fixture = await bundledFixture();
+  try {
+    const context = editorContext(fixture.root, ["coder", "override", "Save", "Global", undefined]);
+    await editAgentTypes(context.ctx, fixture.store);
+    const file = join(userAgentsDir(fixture.agentDir), "coder.yml");
+    assert.equal(await readFile(file, "utf8"), "{}\n");
+    await writeFile(
+      join(fixture.bundledDir, "coder.md"),
+      serializeAgentType({
+        name: "coder",
+        description: "Updated coder",
+        systemPrompt: "Updated prompt",
+        models: ["provider/new"],
+        thinkingLevel: "low",
+      }),
+    );
+    fixture.store.reload();
+    assert.equal(fixture.store.get("coder").description, "Updated coder");
+    assert.equal(fixture.store.get("coder").systemPrompt, "Updated prompt");
+    assert.deepEqual(fixture.store.get("coder").models, ["provider/new"]);
+    assert.equal(fixture.store.get("coder").thinkingLevel, "low");
+
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("override tool editing writes only the edited list and retains base block updates", async () => {
+  const fixture = await bundledFixture();
+  try {
+    const bundled = fixture.store.get("coder");
+    await writeFile(
+      join(fixture.bundledDir, "coder.md"),
+      serializeAgentType({
+        ...bundled,
+        tools: { allow: ["read"], block: ["bash"] },
+      }),
+    );
+    fixture.store.reload();
+    const context = editorContext(fixture.root, [
+      "coder",
+      "override",
+      "tools.allow",
+      "Save",
+      "Global",
+      undefined,
+    ]);
+    context.driver.onChild = (component) => {
+      if (!(component instanceof ToolPickerComponent)) return false;
+      for (const value of ["action:empty", "action:done"])
+        component.getSelectList().onSelect!(
+          component.getCurrentItems().find((item) => item.value === value)!,
+        );
+      return true;
+    };
+    await editAgentTypes(context.ctx, fixture.store);
+    assert.equal(
+      await readFile(fixture.store.get("coder").filePath!, "utf8"),
+      "tools:\n  allow: []\n",
+    );
+    await writeFile(
+      join(fixture.bundledDir, "coder.md"),
+      serializeAgentType({
+        ...bundled,
+        tools: { allow: ["write"], block: ["edit"] },
+      }),
+    );
+    fixture.store.reload();
+    assert.deepEqual(fixture.store.get("coder").tools, { allow: [], block: ["edit"] });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("existing overlays are clean until edited and reverting a setting restores inheritance", async () => {
+  const fixture = await bundledFixture();
+  const captureSaveValues = (context: ReturnType<typeof editorContext>) => {
+    const values: string[] = [];
+    context.driver.onChild = (component) => {
+      if (component instanceof DialogMenu && component.title.startsWith("Edit ")) {
+        values.push(component.rows.find((row) => row.id === "Save")!.value ?? "");
+      }
+      return false;
+    };
+    return values;
+  };
+  try {
+    const first = editorContext(fixture.root, [
+      "coder",
+      "override",
+      "thinkingLevel",
+      "low",
+      "Save",
+      "Global",
+      undefined,
+    ]);
+    const firstValues = captureSaveValues(first);
+    await editAgentTypes(first.ctx, fixture.store);
+    assert.deepEqual(firstValues, ["", "(changes)"]);
+    const unchanged = editorContext(fixture.root, ["coder", "Cancel", undefined]);
+    const unchangedValues = captureSaveValues(unchanged);
+    await editAgentTypes(unchanged.ctx, fixture.store);
+    assert.deepEqual(unchangedValues, [""]);
+    const reset = editorContext(fixture.root, [
+      "coder",
+      "thinkingLevel",
+      "high",
+      "Save",
+      "Global",
+      undefined,
+    ]);
+    const resetValues = captureSaveValues(reset);
+    await editAgentTypes(reset.ctx, fixture.store);
+    assert.deepEqual(resetValues, ["", "(changes)"]);
+    assert.equal(await readFile(fixture.store.get("coder").filePath!, "utf8"), "{}\n");
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("sparse agent settings show saved scope dots and the full source cascade", async () => {
+  const fixture = await bundledFixture();
+  try {
+    const projectDir = join(fixture.root, ".pi", "agent", "subagent-manager", "agents");
+    await mkdir(projectDir, { recursive: true });
+    const globalPath = join(userAgentsDir(fixture.agentDir), "coder.yml");
+    const projectPath = join(projectDir, "coder.yaml");
+    await writeFile(globalPath, "thinkingLevel: high\nmodels: null\ntools:\n  allow: []\n");
+    await writeFile(projectPath, "thinkingLevel: low\ncolor: null\ntools:\n  block: []\n");
+    const store = new ConfigStore({ cwd: fixture.root, agentDir: fixture.agentDir, bundledDir: fixture.bundledDir, includeProject: true });
+    assert.deepEqual(store.getLayers("coder").map((layer) => layer.source), ["bundled", "user", "project"]);
+    assert.equal(store.get("coder").thinkingLevel, "low");
+    assert.deepEqual(store.get("coder").tools, { allow: [], block: [] });
+    const context = editorContext(fixture.root, ["coder", "thinkingLevel", "medium", "Cancel", undefined]);
+    const edits: DialogMenu[] = [];
+    let sourceHelp = "";
+    context.driver.onChild = (component) => {
+      if (!(component instanceof DialogMenu)) return false;
+      if (component.title === "Agent types") sourceHelp = component.rows.find((row) => row.id === "coder")!.help!;
+      if (component.title.startsWith("Edit coder")) edits.push(component);
+      return false;
+    };
+    await editAgentTypes(context.ctx, store);
+    assert.match(sourceHelp, /^bundled → user → project/);
+    for (const path of [join(fixture.bundledDir, "coder.md"), globalPath, projectPath]) assert.ok(sourceHelp.includes(path));
+    assert.equal(edits.length, 2);
+    for (const menu of edits) {
+      const dots = (id: string) => stripTerminalSequences(menu.rows.find((row) => row.id === id)!.renderIndicators!(darkTheme));
+      assert.equal(dots("thinkingLevel"), "● ●", "saved scopes remain visible through unsaved edits");
+      assert.equal(dots("models"), "●  ", "explicit global clear counts as an override");
+      assert.equal(dots("color"), "  ●", "explicit project clear counts as an override");
+      assert.equal(dots("tools.allow"), "●  ");
+      assert.equal(dots("tools.block"), "  ●");
+      assert.equal(dots("description"), "   ", "inherited fields have no dots");
+      assert.equal(dots("systemPrompt"), "   ");
+      assert.equal(menu.rows.find((row) => row.id === "Source")!.value, "bundled → user → project");
+    }
+    assert.ok(context.frames.some((frame) => frame.join("\n").includes("Current Project")));
+    const settings = store.getSettingsOverride("coder", "user")!;
+    settings.thinkingLevel = "off";
+    const layers = store.getLayers("coder");
+    layers[0]!.description = "mutated";
+    assert.equal(store.getSettingsOverride("coder", "user")!.thinkingLevel, "high");
+    assert.equal(store.getLayers("coder")[0]!.description, "Bundled coder");
+
+    const untrusted = new ConfigStore({ cwd: fixture.root, agentDir: fixture.agentDir, bundledDir: fixture.bundledDir, includeProject: false });
+    assert.deepEqual(untrusted.getLayers("coder").map((layer) => layer.source), ["bundled", "user"]);
+    assert.equal(untrusted.getSettingsOverride("coder", "project"), undefined);
+    assert.throws(() => untrusted.getLayers("missing"), /Unknown or invalid/);
+    await rm(projectPath);
+    await rm(globalPath);
+    store.reload();
+    assert.deepEqual(store.getLayers("coder").map((layer) => layer.source), ["bundled"]);
+    assert.equal(store.getSettingsOverride("coder", "user"), undefined);
+    assert.equal(store.getSettingsOverride("coder", "project"), undefined);
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
 });

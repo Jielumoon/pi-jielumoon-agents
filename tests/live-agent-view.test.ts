@@ -211,8 +211,8 @@ test("bottom input sends Enter to the inspected descendant through the steering 
     initial.thread = { ...initial.thread!, path, parent: "/root/team", state };
     const live = launch(initial, 10, undefined, { path });
     await tick();
-  live.view.handleInput("T");
-  live.view.handleInput("\t");
+    live.view.handleInput("T");
+    live.view.handleInput("\t");
     try {
       live.view.handleInput("\r");
       live.view.handleInput("   ");
@@ -468,7 +468,7 @@ test("streaming, inherited, custom and visible thinking text use Markdown too", 
   try {
     let content = live.view.render(100).join("\n");
     assert.ok(content.includes(getMarkdownTheme().bold("stream bold")));
-    assert.ok(content.includes(getMarkdownTheme().bold("update bold")));
+    assert.doesNotMatch(stripTerminalSequences(content), /update bold/);
     assert.doesNotMatch(content, /inherited bold|\*\*/);
     assert.doesNotMatch(stripTerminalSequences(content), /thinking bold/);
     assert.doesNotMatch(content, /\*\*/);
@@ -481,6 +481,7 @@ test("streaming, inherited, custom and visible thinking text use Markdown too", 
     live.view.handleInput("t"); // Full detail: inherited shown, thinking visible.
     content = live.view.render(100).join("\n");
     assert.ok(content.includes(getMarkdownTheme().bold("inherited bold")));
+    assert.ok(content.includes(getMarkdownTheme().bold("update bold")));
     assert.match(stripTerminalSequences(content), /thinking bold/);
     live.view.handleInput("t"); // Back to compact: thinking folds to one hint line.
     content = live.view.render(100).join("\n");
@@ -616,11 +617,38 @@ test("long steer and agent messages are not subject to the old tool output size 
       }),
     );
     await tick();
-  live.view.handleInput("T");
-  live.view.handleInput("\t");
+    live.view.handleInput("T");
+    if (role === "custom") live.view.handleInput("\x0f");
+    live.view.handleInput("\t");
     const rendered = live.view.render(120).join("\n");
     assert.match(rendered, /complete message tail/);
     assert.doesNotMatch(rendered, /Viewer truncated/);
+    live.view.dispose();
+  }
+});
+
+test("自定义消息首次完整展示，Ctrl+O 双向折叠且保留接管输入草稿", async () => {
+  for (const content of ["自定义正文末尾", [{ type: "text", text: "自定义正文末尾" }]]) {
+    const state: AgentViewportState = { scrollTop: 0, follow: true, detail: "full" };
+    const live = launch(snapshot({ messages: [{ role: "custom", customType: "测试扩展", content,
+      display: true, timestamp: 0 } as AgentMessage] }), 16, state);
+    await tick();
+    assert.match(live.view.render(100).join("\n"), /自定义正文末尾/);
+    live.view.handleInput("\x0f");
+    let text = live.view.render(100).join("\n");
+    assert.match(text, /测试扩展/);
+    assert.doesNotMatch(text, /自定义正文末尾/);
+    live.view.handleInput("T");
+    live.view.handleInput("\t");
+    live.view.handleInput("保留草稿");
+    live.view.handleInput("\x0f");
+    text = live.view.render(100).join("\n");
+    assert.match(text, /自定义正文末尾/);
+    assert.match(text, /保留草稿/);
+    live.view.handleInput("\x0f");
+    text = live.view.render(100).join("\n");
+    assert.doesNotMatch(text, /自定义正文末尾/);
+    assert.match(text, /保留草稿/);
     live.view.dispose();
   }
 });
@@ -984,6 +1012,10 @@ test("观察只读且隐藏输入，滚轮与滚动条保留偏移，接管常�
   assert.equal(live.view.handleMouse(wheel)?.handled, true);
   assert.equal(live.viewport.follow, false);
   const top = live.viewport.scrollTop;
+  for (const wheelDelta of [NaN, Infinity, 0]) {
+    assert.equal(live.view.handleMouse({ ...wheel, wheelDelta })?.handled, true);
+    assert.equal(live.viewport.scrollTop, top);
+  }
   live.emit(snapshot({ revision: 2, messages: [message(Array.from({ length: 110 }, (_, i) => `记录 ${i}`).join("\n"))] }));
   lines = live.view.render(100);
   assert.equal(live.viewport.scrollTop, top);
@@ -1063,7 +1095,7 @@ test("紧凑模式工具运行中按 loader 节奏转圈，不依赖 Nerd Font�
   await Promise.resolve();
   await Promise.resolve();
   t.mock.timers.tick(16);
-  const frames = AGENT_LOADERS.braille.frames;
+  const frames = AGENT_LOADERS.ascii.frames;
   const mark = () => stripTerminalSequences(live.view.render(100).join("\n")).match(/(\S) bash npm test/)?.[1];
   assert.equal(mark(), frames[0]);
   assert.ok(intervals.mock.calls.some((call) => call.arguments[1] === AGENT_PROGRESS_INTERVAL), "有工具在跑就起动画定时器");

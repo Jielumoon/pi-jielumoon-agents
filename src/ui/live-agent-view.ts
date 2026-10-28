@@ -320,8 +320,8 @@ export class LiveAgentView {
 
   private syncProgress(): void {
     const state = this.snapshot?.thread?.state;
-    // 头部 loader 只在 Nerd Font 下动画；紧凑模式的工具转圈不分字体，有工具在跑就要有定时器。
-    const header = this.nerdFontIcons && (state === "starting" || state === "running");
+    // 字体关闭时也使用 ASCII loader，头部与工具都需要按节奏重绘。
+    const header = state === "starting" || state === "running";
     const tools = this.snapshot?.tools.some((tool) => tool.state === "running") ?? false;
     const active = !this.disposed && !this.error && (header || tools);
     if (!active) {
@@ -403,6 +403,14 @@ export class LiveAgentView {
       void this.attach();
       return;
     }
+    if (matchesKey(data, Key.ctrl("o")) || (!this.editing && data === "t")) {
+      this.viewport.detail =
+        DETAIL_CYCLE[(DETAIL_CYCLE.indexOf(this.detail) + 1) % DETAIL_CYCLE.length];
+      this.invalidate();
+      this.saveViewport();
+      this.host.requestRender();
+      return;
+    }
     // Transcript scrolling remains available while composing; Home/End edit the input.
     if (matchesKey(data, Key.up)) this.scroll.scrollBy(-1);
     else if (matchesKey(data, Key.down)) this.scroll.scrollBy(1);
@@ -428,10 +436,6 @@ export class LiveAgentView {
     } else if (data === "c") {
       this.viewport.showInherited = !this.viewport.showInherited;
       this.invalidate();
-    } else if (data === "t") {
-      this.viewport.detail =
-        DETAIL_CYCLE[(DETAIL_CYCLE.indexOf(this.detail) + 1) % DETAIL_CYCLE.length];
-      this.invalidate();
     } else if (matchesKey(data, Key.home)) this.scroll.scrollTo(0, { disableFollow: true });
     else if (matchesKey(data, Key.end) || data === "l") this.scroll.scrollToEnd();
     else return;
@@ -450,7 +454,9 @@ export class LiveAgentView {
     if (event.type === "release") { this.dragging = false; return { handled: true }; }
     const inBody = event.y >= 2 && event.y < this.bodyHeight + 2;
     if (event.type === "wheel") {
-      if (inBody) this.scroll.scrollBy(event.wheelDelta ?? 0);
+      const delta = Math.trunc(event.wheelDelta ?? 0);
+      if (!Number.isFinite(delta) || delta === 0) return { handled: true };
+      if (inBody) this.scroll.scrollBy(delta);
       this.saveViewport();
       return { handled: true, render: inBody };
     }
@@ -506,7 +512,7 @@ export class LiveAgentView {
     const status = this.steerStatus ?? `${inherited}${thread ? `${thread.task} · ${thread.status}` : "实时记录"}${this.snapshot?.assistant ? " · 助手正在输出…" : ""}`;
     const footer = this.stopConfirmation ? "Enter/y 确认 · Esc/n 取消 · Ctrl+C/Ctrl+Q 先取消"
       : `${this.editing ? `Enter ${this.deliveryMode === "followUp" ? "追加" : "引导"} · Alt+Enter/Ctrl+T 切换 · Tab 浏览`
-        : `T ${this.takeover ? "退出接管" : "接管"} · p 暂停 · x/Ctrl+X 中断 · s 停止 · f ${this.deliveryMode === "followUp" ? "追加" : "引导"} · t 视图:${this.detail === "full" ? "完整" : "紧凑"} · c 上下文 · l 跟随${this.takeover ? " · Tab 输入" : ""}`}
+    : `T ${this.takeover ? "退出接管" : "接管"} · p 暂停 · x/Ctrl+X 中断 · s 停止 · f ${this.deliveryMode === "followUp" ? "追加" : "引导"} · t/Ctrl+O 视图:${this.detail === "full" ? "完整" : "紧凑"} · c 上下文 · l 跟随${this.takeover ? " · Tab 输入" : ""}`}
         · ←/Esc 任务列表 · Ctrl+Q 主对话 · PgUp/PgDn 滚动 · ${this.scroll.isFollowingEnd ? "跟随中" : "已滚动"}`;
     return [this.theme.fg("accent", dialogText(header)), this.theme.fg(this.steerFailed ? "error" : "muted", dialogText(status)),
       this.theme.fg("dim", dialogText(footer))].map((line) => truncateToWidth(line.replace(/\n/g, " "), Math.max(0, width), "", true));

@@ -4,6 +4,143 @@ Generated from version tags and merged GitHub pull requests. Do not edit this fi
 
 ## 0.x — Pre-1.0 releases
 
+### [v0.28.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.28.0) — Minor release (2026-10-12)
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.28.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* fix: give each bundled agent a distinct color by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/56
+* feat: add labs checklist integration for pi-checklist meta tags by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/57
+* fix: fold custom extension messages in live transcripts by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/58
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.27.0...v0.28.0
+
+#### [v0.28.1](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.28.1) — Patch release (2026-10-12)
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.28.1 -->
+
+##### What's Changed
+###### Merged pull requests
+* fix: reliably continue after detached agent completion by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/59
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.28.0...v0.28.1
+
+### [v0.27.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.27.0) — Minor release (2026-10-12)
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.27.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: walk status widget tree ← full ← minimal with arrow keys by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/53
+* feat: restore defaults deletes the chosen scope's settings file by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/54
+* docs: make ttyd tests optional via npm run test:ttyd by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/55
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.26.0...v0.27.0
+
+### [v0.26.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.26.0) — Minor release (2026-10-11)
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.26.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* fix: align settings override dots and restore [lab] labels by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/51
+* feat: support mouse wheel scrolling in subagent session viewer by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/52
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.25.0...v0.26.0
+
+### [v0.25.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.25.0) — Minor release (2026-10-11)
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.25.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: support Ctrl+Up/Down model reordering [skip ci] by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/50
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.24.0...v0.25.0
+
+### [v0.24.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.24.0) — Minor release (2026-10-11)
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.24.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: /agents fork:<agent> and fresh:<agent> commands by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/49
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.23.0...v0.24.0
+
+### [v0.23.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.23.0) — Minor release (2026-10-11)
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.23.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* Add GitHub stars badge to README by @championswimmer with @Copilot in https://github.com/championswimmer/pi-subagent-manager/pull/46
+* Add portable loader palettes and w/s model reordering by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/47
+* Layer manager settings and add headless terminal testing skill by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/48
+
+#### New Contributors
+* @championswimmer with @Copilot made their first contribution in https://github.com/championswimmer/pi-subagent-manager/pull/46
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.22.0...v0.23.0
+
+### [v0.22.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.22.0) — Minor release (2026-10-10)
+
+#### Highlights
+
+- Add **[labs] Enable subagent extensions**, an experimental, default-off option that reloads configured user/trusted-project extension hooks in separate subagent sessions.
+- Prefer child-local extension tools over inherited bridges and await extension shutdown cleanup, including failed or cancelled startup.
+- Add a [limitations guide](https://github.com/championswimmer/pi-subagent-manager/blob/main/docs/subagent-extension-limitations.md) and **Read limitations:** link in the settings hint. CLI-only/inline extensions are not reloaded; durable steering and mailbox replay bypass `input` hooks.
+
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.22.0 -->
+
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.21.1...v0.22.0
+
+### [v0.21.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.21.0) — Minor release (2026-10-10)
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.21.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: configurable footer display submenu by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/43
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.20.0...v0.21.0
+
+#### [v0.21.1](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.21.1) — Patch release (2026-10-10)
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.21.1 -->
+
+##### What's Changed
+###### Merged pull requests
+* fix: cycle subagent viewer detail with Ctrl-O in both modes by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/44
+* fix: save sparse YAML agent overrides by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/45
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.21.0...v0.21.1
+
+### [v0.20.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.20.0) — Minor release (2026-10-10)
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.20.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* fix: compact nested agent tree indentation by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/40
+* Improve subagent session viewer with native pi tool rendering by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/41
+* Move agent tree metrics to the first line by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/42
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.19.0...v0.20.0
+
 ### [v0.19.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v0.19.0) — Minor release (2026-10-08)
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.19.0 -->

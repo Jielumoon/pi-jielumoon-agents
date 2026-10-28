@@ -23,6 +23,7 @@ import {
 import { createDriverFactory, resolveReapSessionFile } from "./orch/runtime.ts";
 import { createInheritedToolSource } from "./orch/inherited-tools.ts";
 import { subagentPrompt } from "./orch/prompt.ts";
+import { ChecklistMetaMirror, checklistStatus } from "./orch/checklist-integration.ts";
 import { agentTools } from "./orch/tools.ts";
 import { editAgentTypes, publishThreadStatus, updateWidget } from "./ui/ui.ts";
 import { isActiveThread } from "./ui/jl/renderers.ts";
@@ -59,6 +60,8 @@ export default function piSubagent(pi: ExtensionAPI): void {
     () => costLedger.totalUsd,
     () => limits.nerdFontIcons,
     () => limits.costDisplay,
+    () => limits.costValue,
+    () => limits.costIcon,
   );
   const refreshCostFooter = (ctx: ExtensionContext) => costFooter.refresh(ctx);
   const rollupCost = (thread: ThreadView) => {
@@ -80,25 +83,22 @@ export default function piSubagent(pi: ExtensionAPI): void {
     refreshCostFooter(ctx);
     return loaded.diagnostics;
   };
+  const checklistMirror = new ChecklistMetaMirror(() => getAgentDir());
+  const currentChecklistStatus = (ctx: ExtensionContext) => checklistStatus(pi, checklistMirror, ctx);
   let generation = 0;
   let rootTurnEnded = false;
   const hiddenWidgetThreads = new Set<string>();
   let widgetCollapsed = false;
-  let summaryRunning = false;
+  let rootTurnRunning = false;
   let suspendingSummaries = false;
-  let summaryTimer: ReturnType<typeof setTimeout> | undefined;
+  // One arbiter owns both timeout wakes and completion/continuation turns.
+  let rootTurnTimer: ReturnType<typeof setTimeout> | undefined;
   let wakeRequested = false;
-  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
-  const cancelWake = () => {
-    if (wakeTimer !== undefined) clearTimeout(wakeTimer);
-    wakeTimer = undefined;
-    wakeRequested = false;
-  };
   const cancelSummary = () => {
-    cancelWake();
-    if (summaryTimer !== undefined) clearTimeout(summaryTimer);
-    summaryTimer = undefined;
-    summaryRunning = false;
+    if (rootTurnTimer !== undefined) clearTimeout(rootTurnTimer);
+    rootTurnTimer = undefined;
+    wakeRequested = false;
+    rootTurnRunning = false;
   };
   let navigation = new AgentNavigationController();
   type EditorFactory = NonNullable<Parameters<ExtensionContext["ui"]["setEditorComponent"]>[0]>;
@@ -175,6 +175,20 @@ export default function piSubagent(pi: ExtensionAPI): void {
             : !widgetCollapsed && widgetThreads().some((thread) => thread.path !== "/root")),
         collapseWidget: () => {
           widgetCollapsed = limits.widgetStyle === "jielumoon" ? !widgetCollapsed : true;
+          if (context) refreshWidget(context);
+        },
+        // default 风格收起后先展开；jielumoon 的左键仍直接进入任务中心。
+        canExpand: () =>
+          limits.widgetStyle === "default" &&
+          manager !== undefined &&
+          context?.mode === "tui" &&
+          limits.subagentMode !== "off" &&
+          !navigation.isOpen &&
+          widgetCollapsed &&
+          limits.widgetMode === "full" &&
+          widgetThreads().some((thread) => thread.path !== "/root"),
+        expandWidget: () => {
+          widgetCollapsed = false;
           if (context) refreshWidget(context);
         },
         onError: (error) =>
@@ -278,39 +292,6 @@ export default function piSubagent(pi: ExtensionAPI): void {
     );
     if (notification.trigger === true) wakeRequested = true;
   };
-  /** Wake an idle main agent once for all pending async events (coalesced, after the settle boundary). */
-  const scheduleWake = (ctx: ExtensionContext) => {
-    if (!wakeRequested || wakeTimer !== undefined || limits.subagentMode === "off") return;
-    const currentGeneration = generation;
-    wakeTimer = setTimeout(() => {
-      wakeTimer = undefined;
-      if (
-        currentGeneration !== generation ||
-        context?.sessionManager !== ctx.sessionManager ||
-        limits.subagentMode === "off" ||
-        suspendingSummaries ||
-        !wakeRequested
-      )
-        return;
-      if (ctx.isIdle() === false) return; // agent_settled reschedules
-      wakeRequested = false;
-      try {
-        pi.sendMessage(
-          {
-            customType: ROOT_WAKE_MESSAGE,
-            content:
-              "Asynchronous subagent event(s) arrived (see the preceding subagent notifications). " +
-              "React: collect results with agent_output, and for a timeout event decide to wait, steer, stop or re-arm with agent_steer using path and timeoutMs only (omit message; resets the reporting timer from now without interrupting the running agent).",
-            display: false,
-            details: {},
-          },
-          { triggerTurn: true },
-        );
-      } catch (error) {
-        warnDelivery(error);
-      }
-    }, 0);
-  };
   const pendingSummaries = (ctx: ExtensionContext) => {
     const entries = ctx.sessionManager.getBranch();
     const summarized = new Set(
@@ -332,63 +313,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
         : [];
     });
   };
-  const scheduleSummary = (ctx: ExtensionContext) => {
-    if (
-      !limits.finalRecap ||
-      limits.subagentMode === "off" ||
-      summaryRunning ||
-      suspendingSummaries ||
-      summaryTimer !== undefined ||
-      ctx.isIdle() === false ||
-      (manager?.outstandingAsync() ?? 0) > 0 ||
-      !pendingSummaries(ctx).length
-    )
-      return;
-    const currentGeneration = generation;
-    // Coalesce siblings finishing together and leave the settlement boundary before
-    // starting a new turn. Recheck settings/session/idle state after the deferral.
-    summaryTimer = setTimeout(() => {
-      summaryTimer = undefined;
-      if (
-        currentGeneration !== generation ||
-        context?.sessionManager !== ctx.sessionManager ||
-        !limits.finalRecap ||
-        limits.subagentMode === "off" ||
-        suspendingSummaries ||
-        ctx.isIdle() === false ||
-        (manager?.outstandingAsync() ?? 0) > 0
-      )
-        return;
-      const notifications = pendingSummaries(ctx);
-      if (!notifications.length) return;
-      summaryRunning = true;
-      try {
-        pi.sendMessage(
-          {
-            customType: ROOT_SUMMARY_MESSAGE,
-            content:
-              "Summarize the newly finished asynchronous subagent results for the user. " +
-              "Their results are in the preceding subagent notifications; use agent_output if more detail is needed. " +
-              "Give a concise main-thread answer covering results and any failures. " +
-              "Do not spawn or resume agents solely to summarize.\nAgents: " +
-              [...new Set(notifications.map((notification) => notification.details.path))].join(
-                ", ",
-              ),
-            display: false,
-            details: {
-              mailboxIds: notifications.map((notification) => notification.details.mailboxId),
-            },
-          },
-          { triggerTurn: true },
-        );
-      } catch (error) {
-        summaryRunning = false;
-        warnDelivery(error);
-      }
-    }, 0);
-  };
-  const restoreRootMailbox = (ctx: ExtensionContext) => {
-    if (limits.subagentMode === "off" || ctx.isIdle?.() === false) return;
+  const pendingRootNotifications = (ctx: ExtensionContext) => {
     const entries = ctx.sessionManager.getBranch();
     const delivered = new Set(
       entries.flatMap((entry) => {
@@ -397,25 +322,115 @@ export default function piSubagent(pi: ExtensionAPI): void {
         return typeof id === "string" ? [id] : [];
       }),
     );
-    for (const entry of entries) {
-      if (entry.type !== "custom" || entry.customType !== ROOT_MAILBOX_ENTRY) continue;
+    return entries.flatMap((entry) => {
+      if (entry.type !== "custom" || entry.customType !== ROOT_MAILBOX_ENTRY) return [];
       const notification = entry.data as RootNotification | undefined;
       if (
-        notification?.rootSessionId === ctx.sessionManager.getSessionId() &&
-        typeof notification.content === "string" &&
-        typeof notification.details?.mailboxId === "string" &&
-        !delivered.has(notification.details.mailboxId)
-      ) {
-        sendRootNotification(notification);
-        delivered.add(notification.details.mailboxId);
-      }
-    }
-    scheduleWake(ctx);
-    scheduleSummary(ctx);
+        notification?.rootSessionId !== ctx.sessionManager.getSessionId() ||
+        typeof notification.content !== "string" ||
+        typeof notification.details?.mailboxId !== "string" ||
+        delivered.has(notification.details.mailboxId)
+      )
+        return [];
+      delivered.add(notification.details.mailboxId);
+      return [notification];
+    });
+  };
+  const scheduleRootTurn = (ctx: ExtensionContext) => {
+    if (
+      limits.subagentMode === "off" ||
+      rootTurnRunning ||
+      suspendingSummaries ||
+      rootTurnTimer !== undefined
+    )
+      return;
+    // Include undelivered mailbox entries: a completion may arrive while Pi is
+    // compacting, which does not necessarily produce an agent_settled event.
+    if (
+      !wakeRequested &&
+      !(limits.finalRecap && (manager?.outstandingAsync() ?? 0) === 0 && pendingSummaries(ctx).length > 0) &&
+      !pendingRootNotifications(ctx).some((notification) => notification.trigger === true)
+    )
+      return;
+    const currentGeneration = generation;
+    // Zero-delay deferral crosses the SDK settlement boundary; busy retries also
+    // cover compaction and other non-agent busy periods. Reporting timers are
+    // deliberately irrelevant to completion readiness.
+    rootTurnTimer = setTimeout(
+      () => {
+        rootTurnTimer = undefined;
+        if (
+          currentGeneration !== generation ||
+          context?.sessionManager !== ctx.sessionManager ||
+          limits.subagentMode === "off" ||
+          suspendingSummaries ||
+          rootTurnRunning
+        )
+          return;
+        if (ctx.isIdle() === false) {
+          scheduleRootTurn(ctx);
+          return;
+        }
+        drainRootMailbox(ctx);
+        const notifications =
+          limits.finalRecap && (manager?.outstandingAsync() ?? 0) === 0
+            ? pendingSummaries(ctx)
+            : [];
+        if (!notifications.length && !wakeRequested) return;
+        const wasWakeRequested = wakeRequested;
+        wakeRequested = false;
+        rootTurnRunning = true; // Also reserves a normal wake until agent_settled.
+        try {
+          pi.sendMessage(
+            notifications.length
+              ? {
+                  customType: ROOT_SUMMARY_MESSAGE,
+                  content:
+                    "The asynchronous subagent batch has finished. Collect and inspect its results " +
+                    "(use agent_output if more detail is needed), then continue any unfinished work in the user's task. " +
+                    "If the overall task is complete, give a concise final recap covering results and failures. " +
+                    "Do not spawn or resume agents solely to summarize.\nAgents: " +
+                    [
+                      ...new Set(notifications.map((notification) => notification.details.path)),
+                    ].join(", "),
+                  display: false,
+                  details: {
+                    mailboxIds: notifications.map((notification) => notification.details.mailboxId),
+                  },
+                }
+              : {
+                  customType: ROOT_WAKE_MESSAGE,
+                  content:
+                    "Asynchronous subagent event(s) arrived (see the preceding subagent notifications). " +
+                    "Collect results with agent_output and continue any unfinished work; recap when the overall task is complete. " +
+                    "For a timeout event decide to wait, steer, stop or re-arm with agent_steer using path and timeoutMs only " +
+                    "(omit message; resets the reporting timer from now without interrupting the running agent).",
+                  display: false,
+                  details: {},
+                },
+            { triggerTurn: true },
+          );
+        } catch (error) {
+          rootTurnRunning = false;
+          wakeRequested = wasWakeRequested;
+          warnDelivery(error);
+        }
+      },
+      ctx.isIdle() === false ? 100 : 0,
+    );
+    rootTurnTimer.unref?.();
+  };
+  const drainRootMailbox = (ctx: ExtensionContext) => {
+    if (limits.subagentMode === "off" || ctx.isIdle?.() === false) return;
+    for (const notification of pendingRootNotifications(ctx)) sendRootNotification(notification);
+  };
+  const restoreRootMailbox = (ctx: ExtensionContext) => {
+    drainRootMailbox(ctx);
+    scheduleRootTurn(ctx);
   };
   pi.on("agent_settled", async (_event, ctx) => {
     if (context?.sessionManager === ctx.sessionManager) {
-      summaryRunning = false;
+      rootTurnRunning = false;
       restoreRootMailbox(ctx);
     }
   });
@@ -470,7 +485,12 @@ export default function piSubagent(pi: ExtensionAPI): void {
         // The eventual transcript message carries its ID for branch-local recovery.
         pi.appendEntry(ROOT_MAILBOX_ENTRY, notification);
         restoreRootMailbox(requireContext());
-      } else void requireManager().deliver(event.recipient, message).catch(warnDelivery);
+      } else {
+        void requireManager().deliver(event.recipient, message).catch(warnDelivery);
+        // Global outstandingAsync includes nested descendants, so their last
+        // settlement must unblock a root batch even when its parent has finished.
+        if (event.kind === "settled") restoreRootMailbox(requireContext());
+      }
     } catch (error) {
       warnDelivery(error);
     }
@@ -482,6 +502,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
       () => limits.modelSelection,
       () => limits.toolFiltering,
       () => inheritedTools.snapshot(),
+      () => limits.subagentExtensions,
     );
   let driverFactory = makeDriverFactory();
   const toolsFor = (path: string) =>
@@ -526,12 +547,13 @@ export default function piSubagent(pi: ExtensionAPI): void {
         rootTurnEnded,
         limits.loaderStyle,
         limits,
+        widgetCollapsed && limits.widgetMode === "full",
       );
   };
   pi.on("agent_start", async (_event, ctx) => {
     // A new task must not resurrect the previous task's settled agents. Automatic
     // final-recap turns still belong to that task and keep its results visible.
-    if (manager && !summaryRunning) {
+    if (manager && !rootTurnRunning) {
       for (const thread of manager.list()) {
         if (thread.state === "starting" || thread.state === "running") continue;
         // jielumoon：用户接管或暂停的线程要一直看得见。
@@ -554,9 +576,13 @@ export default function piSubagent(pi: ExtensionAPI): void {
   });
   syncTools();
   pi.on("before_agent_start", async (event, ctx) => {
-    const prompt = subagentPrompt(limits);
+    // Re-verify on every turn: the Labs opt-in AND live checklist eligibility must both hold.
+    const prompt = subagentPrompt(
+      limits,
+      limits.checklistIntegration && limits.subagentMode !== "off" && currentChecklistStatus(ctx).eligible,
+    );
     if (!prompt) return;
-    if (limits.subagentMode === "opportunistic" && event.prompt.startsWith(IMPORT_REQUEST_PREFIX)) {
+    if (limits.subagentMode === "opportunistic" && "prompt" in event && event.prompt.startsWith(IMPORT_REQUEST_PREFIX)) {
       try {
         markImportOffered(getAgentDir());
       } catch (error) {
@@ -578,8 +604,13 @@ export default function piSubagent(pi: ExtensionAPI): void {
     closeNavigation(installEditor);
     navigation = new AgentNavigationController();
     // session_start already belongs to the replacement session: never append the old registry here.
-    if (manager) await manager.shutdown();
+    if (manager) {
+      const errors = await manager.shutdown();
+      if (errors.length && ctx.hasUI) ctx.ui.notify(errors.join("\n"), "warning");
+    }
     inheritedTools.reset();
+    // pi-checklist reseeds its own state on these same lifecycle events.
+    checklistMirror.reset(ctx);
     context = ctx;
     costLedger = new CostLedger();
     costLedger.restore(ctx.sessionManager.getEntries());
@@ -677,7 +708,8 @@ export default function piSubagent(pi: ExtensionAPI): void {
     cancelSummary();
     generation++;
     closeNavigation(true);
-    await manager?.shutdown();
+    const errors = await manager?.shutdown();
+    if (errors?.length && context?.hasUI) context.ui.notify(errors.join("\n"), "warning");
     costFooter.clear();
     persist();
     if (context?.hasUI) {
@@ -688,8 +720,44 @@ export default function piSubagent(pi: ExtensionAPI): void {
     context = undefined;
   });
   const agentSubcommands = ["tree", "attach", "settings", "types", "import", "reload", "reap"] as const;
+  const spawnModes = ["fork", "fresh"] as const;
+  /** `/agents fork:<type> <task>` inherits the main conversation; `fresh:` starts with no context. */
+  const spawnFromCommand = async (
+    ctx: ExtensionContext,
+    mode: (typeof spawnModes)[number],
+    typeName: string,
+    task: string,
+  ) => {
+    if (limits.subagentMode === "off") {
+      ctx.ui.notify("Subagent Mode is off. Change it in /agents settings.", "warning");
+      return;
+    }
+    const current = requireManager();
+    if (!store.list().some((type) => type.name === typeName)) {
+      ctx.ui.notify(`Unknown agent type: ${typeName}`, "error");
+      return;
+    }
+    const base = typeName.replace(/[^A-Za-z0-9_-]/g, "-").replace(/^[^A-Za-z0-9]+/, "") || "agent";
+    const taken = new Set(current.list().map((thread) => thread.path));
+    const prefix = mode === "fork" ? "/root/" : "/";
+    let n = 1;
+    while (taken.has(`${prefix}${base}-${n}`)) n++;
+    const path = `${prefix}${base}-${n}`;
+    try {
+      await current.scope("/root", { origin: "user" }).spawn({ path, type: typeName, task, wait: false });
+      persist();
+      refreshWidget(ctx);
+      ctx.ui.notify(
+        `Started ${typeName} (${mode === "fork" ? "forked context" : "fresh context"}) at ${path}`,
+        "info",
+      );
+    } catch (error) {
+      ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+    }
+  };
   pi.registerCommand("agents", {
-    description: "Configure agent settings, import/edit definitions, or show the live tree",
+    description:
+      "Configure agent settings, show the live tree, or run /agents fork:<agent> | fresh:<agent> <task>",
     getArgumentCompletions: (argumentText) => {
       const text = argumentText.trimStart();
       const completed = text.match(/^(\S+)(\s+)([\s\S]*)$/);
@@ -704,6 +772,27 @@ export default function piSubagent(pi: ExtensionAPI): void {
           return matched.map((path) => ({ value: `${command} ${path}`, label: path }));
         }
         if ((agentSubcommands as readonly string[]).includes(command)) return null;
+        if (/^(fork|fresh):/.test(command)) return null;
+      }
+      const lower = text.toLowerCase();
+      const colon = lower.indexOf(":");
+      // "fo", "fork", "fork:", "fork:wo" -> every matching `fork:<agent>` / `fresh:<agent>`.
+      if (lower === "f")
+        return spawnModes.map((mode) => ({ value: `${mode}:`, label: `${mode}:` }));
+      const modes = spawnModes.filter((mode) =>
+        colon >= 0 ? lower.slice(0, colon) === mode : lower.length >= 2 && mode.startsWith(lower),
+      );
+      if (modes.length) {
+        const names = store.list().map((type) => type.name);
+        const filter = colon >= 0 ? lower.slice(colon + 1) : "";
+        const matched = filter ? fuzzyFilter(names, filter, (name) => name) : names;
+        const out = modes.flatMap((mode) =>
+          matched.map((name) => ({
+            value: `${mode}:${name}`,
+            label: `${mode}:${name}`,
+          })),
+        );
+        if (out.length) return out;
       }
       const matched = fuzzyFilter([...agentSubcommands], text, (name) => name);
       if (matched.length === 0) return null;
@@ -711,7 +800,13 @@ export default function piSubagent(pi: ExtensionAPI): void {
     },
     handler: async (args, ctx) => {
       const [command, ...rest] = args.trim().split(/\s+/);
-      if (command === "import") {
+      const spawnMatch = args.trim().match(/^(fork|fresh):(\S+)(?:\s+([\s\S]*))?$/);
+      if (spawnMatch) {
+        const task = spawnMatch[3]?.trim();
+        if (!task)
+          ctx.ui.notify(`Usage: /agents ${spawnMatch[1]}:${spawnMatch[2]} <task>`, "warning");
+        else await spawnFromCommand(ctx, spawnMatch[1] as "fork" | "fresh", spawnMatch[2]!, task);
+      } else if (command === "import") {
         await importAgents(ctx, false);
       } else if (command === "types") {
         await editAgentTypes(ctx, store, limits.nerdFontIcons, {
@@ -738,6 +833,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
           settings: limits,
           agentDir: getAgentDir(),
           getAllTools: () => pi.getAllTools(),
+          checklistStatus: () => currentChecklistStatus(ctx),
           apply: () => {
             const diagnostics = loadLimits(ctx);
             requireManager().setLimits(limits);
@@ -782,8 +878,15 @@ export default function piSubagent(pi: ExtensionAPI): void {
           { selectedId: "cancel" },
         );
         if (choice !== "confirm" || manager !== current) return;
-        const reaped = current.reap(candidates);
-        persist();
+        let reaped: string[];
+        try {
+          reaped = await current.reap(candidates);
+        } catch (error) {
+          ctx.ui.notify(`子会话关闭失败，保留会话文件：${error instanceof Error ? error.message : String(error)}`, "warning");
+          return;
+        } finally {
+          persist();
+        }
         refreshWidget(ctx);
         let deleted = 0;
         // 每次删除前仍需读取完整父链，因此先删最深子会话，最后删父会话。
@@ -844,7 +947,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
         );
       } else
         ctx.ui.notify(
-          "Usage: /agents [tree [path] | attach [path] | settings | types | import | reload | reap]",
+          "Usage: /agents [tree [path] | attach [path] | settings | types | import | reload | reap | fork:<agent> <task> | fresh:<agent> <task>]",
           "warning",
         );
     },

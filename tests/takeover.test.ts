@@ -60,6 +60,19 @@ function fixture(t: TestContext, gate?: Promise<void>, onEvent?: (event: ThreadE
   return { manager, drivers, events, model: manager.scope("/root"), user: manager.scope("/root", { origin: "user" }) };
 }
 
+test("首次 spawn 保留作用域来源，模型入口仍默认 model", async (t) => {
+  const f = fixture(t);
+  for (const origin of ["user", "model"] as const) {
+    const path = `/root/${origin}`;
+    await f[origin].spawn({ ...task, path });
+    await tick();
+    f.drivers.get(path)!.finish();
+    await f.model.wait(path);
+    const settled = f.events.find((event) => event.kind === "settled" && event.thread.path === path);
+    assert.equal(settled?.kind === "settled" && settled.origin, origin);
+  }
+});
+
 test("接管只上锁；模型控制被拒绝，用户输入不改写模型运行来源", async (t) => {
   const f = fixture(t);
   await f.model.spawn(task);

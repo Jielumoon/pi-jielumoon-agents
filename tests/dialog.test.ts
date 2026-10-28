@@ -141,6 +141,45 @@ test("menu values keep their warning color and column even on the selected row",
   }
 });
 
+test("menu indicators occupy fixed middle slots without shifting labels or values", () => {
+  const coloredTheme = {
+    fg: (color: string, text: string) => {
+      const code = color === "warning" ? 33 : color === "accent" ? 36 : undefined;
+      return code ? `\x1b[${code}m${text}\x1b[0m` : text;
+    },
+  } as Theme;
+  const indicators = ["● ●", "●  ", "  ●", "   ", "   "];
+  const menu = new DialogMenu(host(), coloredTheme, "Settings", [
+    { id: "both", label: "Maximum levels", value: "1",
+      renderIndicators: (theme) => theme.fg("accent", "●") + " " + theme.fg("warning", "●") },
+    { id: "global", label: "[lab] Nerd Font icons", value: "2",
+      renderIndicators: (theme) => theme.fg("accent", "●") + "  " },
+    { id: "project", label: "Concurrent agents", value: "3",
+      renderIndicators: (theme) => "  " + theme.fg("warning", "●") },
+    { id: "default", label: "Status Widget", value: "4", renderIndicators: () => "   " },
+    { id: "save", label: "Save and apply", value: "5", valueColor: "warning" },
+  ], () => {});
+  for (let selected = 0; selected < indicators.length; selected++) {
+    for (const width of [20, 40, 80]) {
+      const lines = menu.render(width);
+      bounded(lines, width, 24);
+      const fields = lines.slice(2, 7).map(stripTerminalSequences);
+      for (const [index, line] of fields.entries()) {
+        const columns = line.split("│");
+        assert.equal(columns[2], ` ${indicators[index]} `);
+        assert.equal(columns[1]!.includes("●"), false, "dots never prefix the name");
+        assert.equal(columns[3]!.trim(), String(index + 1));
+        assert.equal(line.indexOf("│", 1), fields[0]!.indexOf("│", 1));
+        assert.equal(line.lastIndexOf("│", line.length - 2), fields[0]!.lastIndexOf("│", fields[0]!.length - 2));
+      }
+      assert.match(lines[2]!, /\x1b\[36m●\x1b\[0m \x1b\[33m●\x1b\[0m/);
+      assert.match(lines[4]!, /\x1b\[33m●\x1b\[0m/);
+      if (width === 80) assert.match(fields[1]!, /\[lab\] Nerd Font icons/);
+    }
+    menu.handleInput(DOWN);
+  }
+});
+
 test("menu wraps long help text and reserves space for it", () => {
   const help = "Global saves your defaults for every project. Trusted project settings override these defaults in this project. Switching scope only changes where you save, not the values shown.";
   const rows = Array.from({ length: 20 }, (_, index) => ({ id: String(index), label: `Field ${index}`, help }));
@@ -309,6 +348,52 @@ test("DialogSession delegates focus and ignores keys after a child finishes", as
   assert.equal(driver.stats.outerOpens, 1);
   assert.equal(driver.stats.outerCompletions, 1);
   assert.equal(driver.stats.forcedRenders, 0);
+});
+
+test("DialogSession forwards mouse events to the active child until it finishes", async () => {
+  const mounted: any[] = [];
+  const { driver, ctx } = sessionContext((component) => {
+    mounted.push(component);
+    return true;
+  });
+  const seen: unknown[] = [];
+  const event = {
+    type: "wheel",
+    button: "none",
+    x: 1,
+    y: 2,
+    screenX: 3,
+    screenY: 4,
+    width: 10,
+    height: 5,
+    shift: false,
+    alt: false,
+    ctrl: false,
+    wheelDelta: -2,
+  } as const;
+  await withDialogSession(ctx, async (sessionCtx) => {
+    let finish = (_value: string) => {};
+    const view = sessionCtx.ui.custom<string>((_host, _theme, _keys, done) => {
+      finish = done;
+      return {
+        handleMouse(received: unknown) {
+          seen.push(received);
+          return { handled: true };
+        },
+        handleInput() {},
+        invalidate() {},
+        render: () => ["view"],
+      };
+    }, DIALOG_OPTIONS);
+    while (!mounted.length) await new Promise((resolve) => setTimeout(resolve, 5));
+    const session = driver.session as DialogSession;
+    assert.deepEqual(session.handleMouse(event), { handled: true });
+    assert.deepEqual(seen, [event]);
+    finish("done");
+    assert.equal(await view, "done");
+    assert.deepEqual(session.handleMouse(event), { handled: true }, "已结束的视图吞掉鼠标事件，避免穿透");
+    assert.equal(seen.length, 1);
+  });
 });
 
 test("withDialogSession shadows getter-only ui without mutating the original context", async () => {
@@ -525,6 +610,10 @@ for (const Renderer of [TuiMainScreen, TuiAltScreen]) {
     await input("\r");
     await input(ESC);
     await selectRow("scope");
+    await input("\r");
+    // Default Enter cancels the new scope confirmation without losing the draft.
+    assert.equal((tui.getFocusedComponent() as DialogSession).getComponent() instanceof DialogMenu, true);
+    assert.equal(((tui.getFocusedComponent() as DialogSession).getComponent() as DialogMenu).getSelectedId(), "cancel");
     await input("\r");
     await selectRow("types");
     await input("\r");

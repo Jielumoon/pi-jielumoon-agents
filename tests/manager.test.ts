@@ -713,6 +713,40 @@ test("restored transcript observation is read-only and enforces scope", async ()
   await manager.shutdown();
 });
 
+test("reap 回收注册表后等待异步 shutdown，文件清理不能提前继续", async (t) => {
+  const { manager, drivers } = fixture();
+  let finishShutdown = () => {};
+  const shutdown = new Promise<void>((resolve) => { finishShutdown = resolve; });
+  t.after(() => finishShutdown());
+  t.after(() => manager.shutdown());
+  await manager.scope("/root").spawn({ path: "/root/old", type: "worker", task: "测试", wait: false });
+  await tick();
+  const retained = drivers.get("/root/old")!;
+  retained.driver.dispose = () => shutdown;
+  retained.finish();
+  await manager.scope("/root").wait("/root/old");
+  let settled = false;
+  const reaped = Promise.resolve(manager.reap()).then((paths) => { settled = true; return paths; });
+  await tick();
+  assert.deepEqual(manager.list(), []);
+  assert.equal(settled, false);
+  finishShutdown();
+  assert.deepEqual(await reaped, ["/root/old"]);
+});
+
+test("reap 接收 shutdown 拒绝，调用方不会继续删除文件", async (t) => {
+  const { manager, drivers } = fixture();
+  t.after(() => manager.shutdown());
+  await manager.scope("/root").spawn({ path: "/root/old", type: "worker", task: "测试", wait: false });
+  await tick();
+  const retained = drivers.get("/root/old")!;
+  retained.driver.dispose = () => Promise.reject(new Error("关闭失败"));
+  retained.finish();
+  await manager.scope("/root").wait("/root/old");
+  await assert.rejects(manager.reap(), /关闭失败/);
+  assert.deepEqual(manager.saved(), []);
+});
+
 test("reap frees retained slots, disposes drivers, and removes durable records", async () => {
   const { manager, drivers } = fixture({ maxThreads: 1 });
   await manager.spawn("/root", { path: "old", type: "worker", task: "old", wait: false });
@@ -723,13 +757,13 @@ test("reap frees retained slots, disposes drivers, and removes durable records",
     manager.spawn("/root", { path: "new", type: "worker", task: "new", wait: false }),
     /Total thread limit/,
   );
-  assert.deepEqual(manager.reap(), ["/root/old"]);
+  assert.deepEqual(await manager.reap(), ["/root/old"]);
   assert.equal(drivers.get("/root/old")!.disposed, true);
   assert.deepEqual(manager.saved(), []);
   assert.throws(() => manager.get("/root/old"), /Unknown thread/);
-  assert.deepEqual(manager.reap(), []);
+  assert.deepEqual(await manager.reap(), []);
   await manager.spawn("/root", { path: "new", type: "worker", task: "new", wait: false });
-  assert.deepEqual(manager.reap(), [], "running agents survive");
+  assert.deepEqual(await manager.reap(), [], "running agents survive");
   await manager.shutdown();
 });
 
@@ -746,7 +780,7 @@ test("reap preserves non-completed threads and their completed ancestors", async
     saved("/root/tree", { state: "completed", createdAt: 3 }),
     saved("/root/tree/child", { state: "completed", createdAt: 4 }),
   ]);
-  assert.deepEqual(manager.reap(), [
+  assert.deepEqual(await manager.reap(), [
     "/root/older",
     "/root/parent/done",
     "/root/tree",
@@ -773,10 +807,10 @@ test("reap keeps completed children available to an active parent", async () => 
   await tick();
   drivers.get("/root/parent/child")!.finish();
   await manager.wait("/root", "/root/parent/child");
-  assert.deepEqual(manager.reap(), []);
+  assert.deepEqual(await manager.reap(), []);
   drivers.get("/root/parent")!.finish();
   await manager.wait("/root", "parent");
-  assert.deepEqual(manager.reap(), ["/root/parent", "/root/parent/child"]);
+  assert.deepEqual(await manager.reap(), ["/root/parent", "/root/parent/child"]);
   await manager.shutdown();
 });
 
@@ -793,7 +827,7 @@ test("reap preview is read-only and excludes agents completed after confirmation
   assert.equal(manager.saved().length, 2);
   drivers.get("/root/new")!.finish();
   await manager.wait("/root", "new");
-  assert.deepEqual(manager.reap(candidates), ["/root/old"]);
+  assert.deepEqual(await manager.reap(candidates), ["/root/old"]);
   assert.equal(manager.get("/root/new").state, "completed");
   await manager.shutdown();
 });
@@ -816,7 +850,33 @@ test("confirmed reap revalidates resumed descendants and preserves their ancesto
   const candidates = manager.reapCandidates();
   assert.equal(candidates.length, 2);
   await manager.steer("/root", "/root/parent/child", "Continue");
-  assert.deepEqual(manager.reap(candidates), []);
+  assert.deepEqual(await manager.reap(candidates), []);
   assert.equal(manager.list().length, 2);
   await manager.shutdown();
+});
+
+test("shutdown awaits asynchronous driver disposal", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let entered!: () => void;
+  const disposing = new Promise<void>((resolve) => (entered = resolve));
+  const { driver } = gated({
+    async dispose() {
+      entered();
+      await gate;
+    },
+  });
+  const { manager } = fixture({ createDriver: async () => driver });
+  await manager.spawn("/root", { path: "cleanup", type: "worker", task: "work", wait: false });
+  await tick();
+  let finished = false;
+  const shutdown = manager.shutdown().then(() => {
+    finished = true;
+  });
+  await disposing;
+  await tick();
+  assert.equal(finished, false, "cleanup runs before shutdown resolves");
+  release();
+  await shutdown;
+  assert.equal(finished, true);
 });

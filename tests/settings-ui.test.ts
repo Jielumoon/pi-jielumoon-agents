@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { ConfigStore } from "../src/prefs/config.ts";
@@ -9,6 +9,7 @@ import { dialogHeight, type DialogRow } from "../src/ui/dialog.ts";
 import { AGENT_LOADERS } from "../src/ui/agent-loader.ts";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { configureAgents } from "../src/ui/settings-ui.ts";
+import type { ChecklistStatus } from "../src/orch/checklist-integration.ts";
 import {
   DEFAULT_MANAGER_SETTINGS,
   loadManagerSettings,
@@ -18,81 +19,116 @@ import {
 import { createDialogDriver } from "./helpers/dialogDriver.ts";
 
 const theme = { fg: (_color: string, text: string) => text } as Theme;
-type Menu = { title: string; rows: DialogRow[] };
+type Menu = { title: string; rows: DialogRow[]; selectedId: string | undefined };
 
 /** Runs configureAgents with scripted menu/input choices and reports what reached disk. */
 async function run(
   t: TestContext,
   actions: (string | undefined)[],
-  { settings = DEFAULT_MANAGER_SETTINGS, trusted = false, width = 80, root: existingRoot, agentDir: existingAgentDir } = {} as {
+  { settings, trusted = false, width = 80, rows = 24, root: existingRoot, agentDir: existingAgentDir, global, project, onMenu, uiTheme = theme, checklistStatus } = {} as {
     settings?: ManagerSettings;
     trusted?: boolean;
     width?: number;
+    rows?: number;
+    uiTheme?: Theme;
+    checklistStatus?: () => ChecklistStatus;
     root?: string;
     agentDir?: string;
+    global?: Partial<ManagerSettings> | string;
+    project?: Partial<ManagerSettings> | string;
+    onMenu?: (menu: Menu, index: number, files: { userFile: string; projectFile: string }) => void;
   },
 ) {
   const root = existingRoot ?? mkdtempSync(join(tmpdir(), "pi-settings-ui-"));
   if (!existingRoot) t.after(() => rmSync(root, { recursive: true, force: true }));
   const agentDir = existingAgentDir ?? root;
+  const userFile = join(agentDir, "subagent-manager", "settings.json");
+  const projectFile = join(root, ".pi", "agent", "subagent-manager", "settings.json");
+  for (const [file, contents] of [[userFile, global ?? settings], [projectFile, project]] as const) {
+    if (contents === undefined) continue;
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, typeof contents === "string" ? contents : JSON.stringify(contents));
+  }
+  const initialSettings = settings ?? loadManagerSettings({ cwd: root, agentDir, includeProject: trusted }).settings;
   const notifications: string[] = [];
+  const notificationTypes: string[] = [];
   const menus: Menu[] = [];
   const driver = createDialogDriver({
-    theme,
+    theme: uiTheme,
     width,
+    rows,
     choices: actions,
     unified: true,
     assertBorder: true,
     onOpen: (options) => assert.equal((options as { overlay?: boolean }).overlay, true),
-    onMenu: (menu) =>
-      menus.push({
+    onMenu: (menu) => {
+      const snapshot = {
         title: menu.title,
+        selectedId: menu.getSelectedId(),
         rows: menu.rows.map((row) => ({ ...row })),
-      }),
+      };
+      menus.push(snapshot);
+      onMenu?.(snapshot, menus.length - 1, { userFile, projectFile });
+    },
   });
   const ctx = {
     cwd: root,
     hasUI: true,
     mode: "tui",
     isProjectTrusted: () => trusted,
-    ui: { notify: (message: string) => notifications.push(message), custom: driver.custom },
+    ui: {
+      notify: (message: string, type: string) => {
+        notifications.push(message);
+        notificationTypes.push(type);
+      },
+      custom: driver.custom,
+    },
   } as unknown as ExtensionCommandContext;
   let applied = 0;
+  const appliedSettings: ManagerSettings[] = [];
   await configureAgents(ctx, {
     store: new ConfigStore({ cwd: root, agentDir, includeProject: false }),
     agentDir,
-    settings: { ...settings },
-    apply: () => applied++,
+    settings: { ...initialSettings },
+    checklistStatus,
+    apply: () => {
+      applied++;
+      appliedSettings.push(loadManagerSettings({ cwd: root, agentDir, includeProject: trusted }).settings);
+    },
   });
   // Every settings flow stays inside one outer overlay with a fixed frame height.
   assert.equal(driver.stats.outerOpens, 1);
   assert.equal(driver.stats.outerCompletions, 1);
   assert.equal(driver.stats.forcedRenders, 0);
-  const height = dialogHeight({ requestRender() {}, terminal: { rows: 24 } });
+  const height = dialogHeight({ requestRender() {}, terminal: { rows } });
   assert.ok(driver.stats.frameHeights.every((frame) => frame === height));
   const value = (menu: number, id: string) => menus[menu]?.rows.find((row) => row.id === id)?.value;
   return {
     root,
     applied,
+    appliedSettings,
     notifications,
+    notificationTypes,
     menus,
     renders: driver.renders,
     value,
-    loaded: loadManagerSettings({ cwd: root, agentDir, includeProject: true }),
-    userFile: join(agentDir, "subagent-manager", "settings.json"),
-    projectFile: join(root, ".pi", "agent", "subagent-manager", "settings.json"),
+    loaded: loadManagerSettings({ cwd: root, agentDir, includeProject: trusted }),
+    userFile,
+    projectFile,
   };
 }
 
-test("[labs] Loader style previews all families and states together, and saves every selection", async (t) => {
+test("[lab] Loader style previews all families and states together, and saves every selection", async (t) => {
   for (const loaderStyle of LOADER_STYLES) {
-    const result = await run(t, ["loaderStyle", loaderStyle, "save"]);
+    const result = await run(t, ["loaderStyle", loaderStyle, "save"], {
+      settings: { ...DEFAULT_MANAGER_SETTINGS, nerdFontIcons: true },
+    });
     const chooser = result.menus[1]!;
-    assert.equal(result.menus[0]!.rows.find((row) => row.id === "loaderStyle")!.label, "[labs] Loader style");
+    assert.equal(result.menus[0]!.rows.find((row) => row.id === "loaderStyle")!.label, "[lab] Loader style");
     assert.equal(result.value(0, "loaderStyle"), "Circle");
-    assert.equal(chooser.title, "[labs] Loader style");
+    assert.equal(chooser.title, "[lab] Loader style");
     assert.deepEqual(chooser.rows.map((row) => row.id), [...LOADER_STYLES]);
-    const preview = result.renders.find((lines) => lines[0]?.includes("[labs] Loader style"))!;
+    const preview = result.renders.find((lines) => lines[0]?.includes("[lab] Loader style"))!;
     assert.ok(preview, "loader picker rendered");
     const text = stripTerminalSequences(preview.join("\n"));
     for (const row of chooser.rows) {
@@ -113,7 +149,7 @@ test("[labs] Loader style previews all families and states together, and saves e
   }
 });
 
-test("[labs] Loader style cancel, restore-defaults and narrow layouts preserve draft semantics", async (t) => {
+test("[lab] Loader style cancel, restore-defaults and narrow layouts preserve draft semantics", async (t) => {
   const cancelled = await run(t, ["loaderStyle", "braille", "cancel"]);
   assert.equal(cancelled.applied, 0);
   assert.equal(existsSync(cancelled.userFile), false);
@@ -121,21 +157,45 @@ test("[labs] Loader style cancel, restore-defaults and narrow layouts preserve d
     settings: { ...DEFAULT_MANAGER_SETTINGS, loaderStyle: "hourglass" },
   });
   assert.equal(chooserCancelled.loaded.settings.loaderStyle, "hourglass");
-  const restored = await run(t, ["defaults", "save"], {
+  const restored = await run(t, ["defaults", "user", "cancel"], {
     settings: { ...DEFAULT_MANAGER_SETTINGS, loaderStyle: "braille" },
   });
   assert.equal(restored.loaded.settings.loaderStyle, "circle");
+  assert.equal(existsSync(restored.userFile), false);
   for (const width of [20, 40, 60]) {
-    const result = await run(t, ["loaderStyle", "hourglass", "save"], { width, trusted: true });
+    const result = await run(t, ["loaderStyle", "hourglass", "save"], {
+      width,
+      trusted: true,
+      settings: { ...DEFAULT_MANAGER_SETTINGS, nerdFontIcons: true },
+    });
     assert.equal(result.loaded.settings.loaderStyle, "hourglass");
     assert.ok(result.renders.every((lines) => lines.every((line) => visibleWidth(line) <= width)));
   }
 });
 
-test("[labs] Nerd Font setting toggles, persists, and cancels without saving", async (t) => {
+test("lab labels remain in the name column with saved dots between name and value", async (t) => {
+  const result = await run(t, ["nerdFontIcons", "cancel"], {
+    trusted: true, width: 100,
+    global: { nerdFontIcons: true },
+    project: { nerdFontIcons: false },
+  });
+  for (const id of ["costDisplay", "nerdFontIcons", "loaderStyle", "subagentExtensions", "checklistIntegration", "finalRecap"]) {
+    const row = result.menus[0]!.rows.find((row) => row.id === id)!;
+    assert.match(row.label, /^\[lab\] /);
+    assert.equal(row.renderLabel, undefined, "lab label is not stripped by a formatter");
+  }
+  const line = result.renders.at(-1)!.map(stripTerminalSequences)
+    .find((line) => line.includes("› [lab] Nerd Font icons"))!;
+  assert.ok(line, "selected lab setting is rendered with its label");
+  assert.match(line, /› \[lab\] Nerd Font icons\s+│ ● ● │ On/);
+  assert.equal(savedIndicators(result.menus[1]!, "nerdFontIcons"), "<accent>●</accent> <warning>●</warning>",
+    "unsaved toggle leaves the persisted indicator pair unchanged");
+});
+
+test("[lab] Nerd Font setting toggles, persists, and cancels without saving", async (t) => {
   const enabled = await run(t, ["nerdFontIcons", "save"]);
   const field = enabled.menus[0]!.rows.find((row) => row.id === "nerdFontIcons")!;
-  assert.equal(field.label, "[labs] Nerd Font icons");
+  assert.equal(field.label, "[lab] Nerd Font icons");
   assert.equal(field.value, "Off");
   assert.equal(enabled.loaded.settings.nerdFontIcons, true);
   assert.equal(enabled.applied, 1);
@@ -175,7 +235,8 @@ test("selecting each subagent mode saves it", async (t) => {
     assert.equal(result.applied, 1);
     assert.equal(result.loaded.settings.subagentMode, mode);
     assert.equal(result.loaded.diagnostics.length, 0);
-    assert.equal(JSON.parse(readFileSync(result.userFile, "utf8")).subagentMode, mode);
+    assert.equal(JSON.parse(readFileSync(result.userFile, "utf8")).subagentMode,
+      mode === DEFAULT_MANAGER_SETTINGS.subagentMode ? undefined : mode);
   }
 });
 
@@ -231,7 +292,8 @@ test("Model Picking saves all three modes", async (t) => {
     assert.equal(result.loaded.settings.modelSelection, mode);
     assert.equal(result.loaded.diagnostics.length, 0);
     const stored = JSON.parse(readFileSync(result.userFile, "utf8"));
-    assert.equal(stored.modelSelection, mode);
+    assert.equal(stored.modelSelection,
+      mode === DEFAULT_MANAGER_SETTINGS.modelSelection ? undefined : mode);
     assert.equal(Object.hasOwn(stored, "scopedModelFiltering"), false);
   }
 });
@@ -253,7 +315,7 @@ test("Model Picking and other edits stay draft-only until save; chooser cancella
 });
 
 test("Model Picking saves to a trusted project", async (t) => {
-  const saved = await run(t, ["modelSelection", "use-current", "save"], { trusted: true });
+  const saved = await run(t, ["scope", "confirm", "modelSelection", "use-current", "save"], { trusted: true });
   assert.equal(saved.applied, 1);
   assert.equal(saved.loaded.settings.modelSelection, "use-current");
   assert.equal(JSON.parse(readFileSync(saved.projectFile, "utf8")).modelSelection, "use-current");
@@ -263,7 +325,7 @@ test("Model Picking saves to a trusted project", async (t) => {
 test("save shows a warning-colored changes value only while the draft is dirty", async (t) => {
   const result = await run(t, [
     "modelSelection", "pick-first-available", "modelSelection", "pick-first-scoped",
-    "maxLevels", "5", "defaults", "cancel",
+    "maxLevels", "5", "defaults", "user", "cancel",
   ]);
   const settingsMenus = result.menus.filter((menu) => menu.title.startsWith("Agents settings"));
   const save = (index: number) => settingsMenus[index]!.rows.find((row) => row.id === "save")!;
@@ -289,21 +351,57 @@ for (const width of [32, 80]) {
   });
 }
 
-test("changing save scope preserves the draft without saving on cancel", async (t) => {
-  const result = await run(t, ["maxLevels", "5", "scope", "scope", "cancel"], { trusted: true });
-  for (const index of [1, 2, 3]) {
-    assert.equal(result.value(index, "maxLevels"), "5");
+test("Global to Project confirmation Cancel and Esc preserve files, scope and unsaved draft", async (t) => {
+  for (const choice of ["cancel", undefined]) {
+    const result = await run(t, ["maxLevels", "5", "scope", choice, "cancel"], { trusted: true });
+    assert.equal(result.value(0, "scope"), "Global");
+    assert.equal(result.value(1, "maxLevels"), "5");
+    assert.equal(result.menus[2]!.title, "Enable project settings?");
+    assert.equal(result.menus[2]!.selectedId, "cancel");
+    assert.match(result.menus[2]!.rows[0]!.help!, /create this project's settings\.json/);
+    assert.equal(result.value(3, "maxLevels"), "5");
+    assert.equal(result.value(3, "scope"), "Global");
+    assert.match(result.menus[3]!.title, /unsaved/);
+    assert.equal(result.applied, 0);
+    assert.equal(existsSync(result.userFile), false);
+    assert.equal(existsSync(result.projectFile), false);
   }
-  assert.equal(result.value(1, "scope"), "Current Project");
-  assert.equal(result.value(2, "scope"), "Global");
-  assert.equal(result.value(3, "scope"), "Current Project");
-  assert.equal(result.applied, 0);
-  assert.equal(existsSync(result.userFile), false);
-  assert.equal(existsSync(result.projectFile), false);
 });
 
-test("restore defaults resets the whole draft before save", async (t) => {
-  const result = await run(t, ["defaults", "save"], {
+test("confirming Project creates an empty layer immediately and preserves edits until save", async (t) => {
+  const result = await run(t, ["maxLevels", "5", "scope", "confirm", "cancel"], {
+    trusted: true, global: { maxThreads: 20 },
+  });
+  assert.equal(result.value(3, "scope"), "Current Project");
+  assert.equal(result.value(3, "maxLevels"), "5");
+  assert.match(result.menus[3]!.title, /unsaved/);
+  assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")), {});
+  assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), { maxThreads: 20 });
+  assert.equal(result.applied, 0);
+  assert.equal(result.loaded.settings.maxLevels, DEFAULT_MANAGER_SETTINGS.maxLevels);
+  assert.equal(result.loaded.settings.maxThreads, 20);
+  const reopened = await run(t, ["maxLevels", "5", "save"], { trusted: true, root: result.root });
+  assert.equal(reopened.value(0, "scope"), "Current Project");
+  assert.deepEqual(JSON.parse(readFileSync(reopened.projectFile, "utf8")), { maxLevels: 5 });
+  assert.deepEqual(JSON.parse(readFileSync(reopened.userFile, "utf8")), { maxThreads: 20 });
+  assert.equal(reopened.applied, 1);
+});
+
+test("edits made before confirming Project are saved there rather than copied into Global", async (t) => {
+  const result = await run(t, ["maxLevels", "8", "scope", "confirm", "save"], {
+    trusted: true, global: { maxLevels: 5, maxThreads: 20 },
+  });
+  assert.equal(result.value(3, "maxLevels"), "8");
+  assert.equal(result.value(3, "scope"), "Current Project");
+  assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")), { maxLevels: 8 });
+  assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), { maxLevels: 5, maxThreads: 20 });
+  assert.equal(result.applied, 1);
+  assert.equal(result.appliedSettings[0]!.maxLevels, 8);
+  assert.equal(result.appliedSettings[0]!.maxThreads, 20);
+});
+
+test("restore defaults deletes the chosen scope's file and resets the draft", async (t) => {
+  const result = await run(t, ["defaults", "user", "cancel"], {
     settings: {
       ...DEFAULT_MANAGER_SETTINGS,
       subagentMode: "orchestration",
@@ -313,68 +411,370 @@ test("restore defaults resets the whole draft before save", async (t) => {
     },
   });
   assert.equal(result.applied, 1);
-  assert.equal(result.value(1, "modelSelection"), "Pick First (scoped)");
-  assert.equal(result.value(1, "subagentMode"), "Opportunistic");
-  assert.equal(result.value(1, "toolFiltering"), "Allowed (except blocked)");
+  assert.equal(result.value(2, "modelSelection"), "Pick First (scoped)");
+  assert.equal(result.value(2, "subagentMode"), "Opportunistic");
+  assert.equal(result.value(2, "toolFiltering"), "Allowed (except blocked)");
   assert.deepEqual(result.loaded.settings, DEFAULT_MANAGER_SETTINGS);
-  assert.match(readFileSync(result.userFile, "utf8"), /"modelSelection": "pick-first-scoped"/);
+  assert.equal(existsSync(result.userFile), false, "file is deleted, not rewritten");
+  assert.match(result.notifications.join("\n"), new RegExp(`Deleted ${result.userFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
 });
 
-test("project scope requires trust; trusted projects save to the project file", async (t) => {
-  const untrusted = await run(t, ["scope", "maxThreads", "2", undefined]);
-  assert.equal(untrusted.applied, 0);
-  assert.ok(untrusted.notifications.some((message) => message.includes("trusted project")));
-  assert.deepEqual(untrusted.loaded.settings, DEFAULT_MANAGER_SETTINGS);
-
-  const trusted = await run(t, ["subagentMode", "off", "maxThreads", "9", "save"], { trusted: true });
-  assert.equal(trusted.applied, 1);
-  assert.equal(trusted.loaded.settings.maxThreads, 9);
-  assert.equal(trusted.loaded.settings.subagentMode, "off");
-  assert.equal(existsSync(trusted.projectFile), true);
-  assert.equal(existsSync(trusted.userFile), false);
-
-  const toggled = await run(t, ["scope", "save"], { trusted: true });
-  assert.equal(toggled.value(0, "scope"), "Current Project");
-  assert.equal(toggled.value(1, "scope"), "Global");
-  assert.equal(existsSync(toggled.userFile), true);
-  assert.equal(existsSync(toggled.projectFile), false);
+test("restore defaults picker shows the exact file each choice deletes and can be cancelled", async (t) => {
+  const result = await run(t, ["defaults", "cancel", "cancel"], {
+    trusted: true,
+    global: { maxLevels: 7 },
+    project: { maxThreads: 9 },
+  });
+  const picker = result.menus[1]!;
+  assert.deepEqual(picker.rows.map((row) => row.id), ["user", "project", "cancel"]);
+  assert.equal(picker.selectedId, "cancel");
+  assert.ok(picker.rows.find((row) => row.id === "user")!.help!.includes(result.userFile));
+  assert.ok(picker.rows.find((row) => row.id === "project")!.help!.includes(result.projectFile));
+  assert.match(picker.rows[0]!.help!, /Deletes this file/);
+  assert.equal(existsSync(result.userFile), true);
+  assert.equal(existsSync(result.projectFile), true);
+  assert.equal(result.applied, 0);
 });
 
-test("Global save scope sticks across reopenings and projects without changing precedence", async (t) => {
-  const initial = await run(t, ["save"], {
+test("restore defaults Project deletes only the project file and falls back to Global scope", async (t) => {
+  const result = await run(t, ["defaults", "project", "cancel"], {
     trusted: true,
-    settings: { ...DEFAULT_MANAGER_SETTINGS, maxLevels: 7 },
+    global: { maxLevels: 7 },
+    project: { maxThreads: 9 },
   });
-  const global = await run(t, ["scope", "maxLevels", "5", "save"], {
-    trusted: true,
-    root: initial.root,
-  });
-  assert.equal(global.value(1, "scope"), "Global");
-  assert.equal(JSON.parse(readFileSync(global.userFile, "utf8")).maxLevels, 5);
-  assert.equal(global.loaded.settings.maxLevels, 7); // Project override still wins.
-  assert.deepEqual(global.loaded.diagnostics, []);
+  assert.equal(existsSync(result.projectFile), false);
+  assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), { maxLevels: 7 });
+  assert.equal(result.value(2, "maxLevels"), "7");
+  assert.equal(result.value(2, "maxThreads"), String(DEFAULT_MANAGER_SETTINGS.maxThreads));
+  assert.equal(result.value(2, "scope"), "Global");
+  assert.equal(result.applied, 1);
+});
 
-  const reopened = await run(t, ["cancel"], { trusted: true, root: initial.root });
+test("restore defaults Global keeps the project file and tolerates a missing file", async (t) => {
+  const result = await run(t, ["defaults", "user", "cancel"], {
+    trusted: true,
+    project: { maxThreads: 9 },
+  });
+  assert.equal(existsSync(result.userFile), false);
+  assert.equal(existsSync(result.projectFile), true);
+  assert.match(result.notifications.join("\n"), /nothing to delete/);
+  assert.equal(result.value(2, "maxThreads"), "9");
+  assert.deepEqual(result.notificationTypes.filter((type) => type === "error"), []);
+});
+
+test("restore defaults omits Project when untrusted", async (t) => {
+  const result = await run(t, ["defaults", undefined, "cancel"]);
+  assert.deepEqual(result.menus[1]!.rows.map((row) => row.id), ["user", "cancel"]);
+  assert.equal(result.applied, 0);
+});
+
+test("trusted projects without a project file start Global; confirmed Project saves sparse overrides", async (t) => {
+  const global = await run(t, ["maxLevels", "7", "save"], { trusted: true });
+  assert.equal(global.value(0, "scope"), "Global");
+  assert.deepEqual(JSON.parse(readFileSync(global.userFile, "utf8")), { maxLevels: 7 });
+  assert.equal(existsSync(global.projectFile), false);
+
+  const project = await run(t, ["scope", "confirm", "subagentMode", "off", "maxThreads", "9", "save"], {
+    trusted: true, root: global.root,
+  });
+  assert.equal(project.applied, 1);
+  assert.equal(project.loaded.settings.maxLevels, 7);
+  assert.deepEqual(JSON.parse(readFileSync(project.projectFile, "utf8")), { maxThreads: 9, subagentMode: "off" });
+  assert.deepEqual(JSON.parse(readFileSync(project.userFile, "utf8")), { maxLevels: 7 });
+});
+
+test("Project to Global Cancel and Esc leave overrides and draft unchanged", async (t) => {
+  for (const choice of ["cancel", undefined]) {
+    const result = await run(t, ["maxLevels", "9", "scope", choice, "cancel"], {
+      trusted: true, global: { maxLevels: 5 }, project: { maxLevels: 7 },
+    });
+    assert.equal(result.value(0, "scope"), "Current Project");
+    assert.equal(result.menus[2]!.selectedId, "cancel");
+    assert.match(result.menus[2]!.title, /Clear project settings/);
+    assert.match(result.menus[2]!.rows[0]!.help!, /Unsaved edits will be discarded/);
+    assert.equal(result.value(3, "scope"), "Current Project");
+    assert.equal(result.value(3, "maxLevels"), "9");
+    assert.match(result.menus[3]!.title, /unsaved/);
+    assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")), { maxLevels: 7 });
+    assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), { maxLevels: 5 });
+    assert.equal(result.loaded.settings.maxLevels, 7);
+    assert.equal(result.applied, 0);
+  }
+});
+
+test("Project to Global Confirm clears project immediately, discards draft, reloads and routes future saves", async (t) => {
+  const result = await run(t, ["maxLevels", "9", "scope", "confirm", "cancel"], {
+    trusted: true, global: { maxLevels: 5 }, project: { maxLevels: 7, widgetMode: "minimal" },
+  });
+  assert.equal(result.value(3, "scope"), "Global");
+  assert.equal(result.value(3, "maxLevels"), "5");
+  assert.equal(result.value(3, "widgetMode"), "Full");
+  assert.doesNotMatch(result.menus[3]!.title, /unsaved/);
+  assert.equal(existsSync(result.projectFile), false);
+  assert.equal(existsSync(dirname(result.projectFile)), true, "only the settings file is deleted");
+  assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), { maxLevels: 5 });
+  assert.equal(result.applied, 1, "reload happens even without Save and apply");
+  assert.equal(result.appliedSettings[0]!.maxLevels, 5);
+  assert.equal(result.appliedSettings[0]!.widgetMode, "full");
+  const reopened = await run(t, ["maxLevels", "6", "save"], { trusted: true, root: result.root });
   assert.equal(reopened.value(0, "scope"), "Global");
-  const otherProject = await run(t, ["save"], { trusted: true, agentDir: initial.root });
+  assert.equal(existsSync(reopened.projectFile), false);
+  assert.deepEqual(JSON.parse(readFileSync(reopened.userFile, "utf8")), { maxLevels: 6 });
+});
+
+test("save scope is project-local and ignores the legacy remembered preference", async (t) => {
+  const project = await run(t, ["scope", "confirm", "cancel"], { trusted: true, global: { maxLevels: 5 } });
+  writeFileSync(join(dirname(project.userFile), "ui-state.json"), JSON.stringify({ saveScope: "user" }));
+  const reopened = await run(t, ["cancel"], { trusted: true, root: project.root });
+  assert.equal(reopened.value(0, "scope"), "Current Project");
+  const otherProject = await run(t, ["cancel"], { trusted: true, agentDir: project.root });
   assert.equal(otherProject.value(0, "scope"), "Global");
+  assert.equal(otherProject.value(0, "maxLevels"), "5");
   assert.equal(existsSync(otherProject.projectFile), false);
 });
 
-test("scope selection persists even on cancel; untrusted fallback does not overwrite it", async (t) => {
-  const global = await run(t, ["scope", "cancel"], { trusted: true });
-  assert.equal(existsSync(global.userFile), false);
-  assert.equal(existsSync(global.projectFile), false);
-  const project = await run(t, ["scope", "cancel"], { trusted: true, root: global.root });
-  assert.equal(project.value(0, "scope"), "Global");
-  assert.equal(project.value(1, "scope"), "Current Project");
-  const untrusted = await run(t, ["scope", "save"], { root: global.root });
-  assert.equal(untrusted.value(0, "scope"), "Global");
-  assert.ok(untrusted.notifications.some((message) => message.includes("trusted project")));
-  assert.equal(existsSync(untrusted.projectFile), false);
-  const trustedAgain = await run(t, ["cancel"], { trusted: true, root: global.root });
-  assert.equal(trustedAgain.value(0, "scope"), "Current Project");
+test("untrusted projects ignore project values and cannot switch scope or alter the project file", async (t) => {
+  const result = await run(t, ["scope", "maxLevels", "6", "save"], {
+    global: { maxLevels: 5 }, project: { maxLevels: 7 },
+  });
+  assert.equal(result.value(0, "scope"), "Global");
+  assert.equal(result.value(0, "maxLevels"), "5");
+  assert.ok(result.notifications.some((message) => message.includes("trusted project")));
+  assert.equal(result.menus.some((menu) => menu.title.includes("project settings?")), false);
+  assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")), { maxLevels: 7 });
+  assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), { maxLevels: 6 });
+  assert.equal(result.loaded.settings.maxLevels, 6);
+  const row = result.menus[0]!.rows.find((row) => row.id === "maxLevels")!;
+  assert.equal(row.renderIndicators!(theme), "●  ");
+  assert.equal(row.label, "Maximum levels");
 });
+
+test("Save rejects concurrent Global or Project changes instead of persisting stale draft overrides", async (t) => {
+  for (const scope of ["global", "project"] as const) {
+    for (const changedLayer of scope === "global" ? ["global"] as const : ["global", "project"] as const) {
+      const result = await run(t, ["maxThreads", "9", "save", "cancel"], {
+        trusted: true,
+        global: { maxLevels: 5 },
+        ...(scope === "project" ? { project: { maxLevels: 7 } } : {}),
+        onMenu: (_menu, index, files) => {
+          if (index !== 1) return;
+          writeFileSync(changedLayer === "global" ? files.userFile : files.projectFile,
+            JSON.stringify({ maxLevels: 8 }));
+        },
+      });
+      assert.equal(result.applied, 0, `${scope} save rejected after ${changedLayer} changed`);
+      assert.ok(result.notifications.some((message) => /Settings changed on disk.*Reopen settings/.test(message)));
+      assert.equal(result.notificationTypes.at(-1), "error");
+      assert.equal(result.value(2, "maxThreads"), "9", "failed save preserves unsaved draft");
+      assert.match(result.menus[2]!.title, /unsaved/);
+      assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")),
+        { maxLevels: changedLayer === "global" ? 8 : 5 });
+      if (scope === "project") {
+        assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")),
+          { maxLevels: changedLayer === "project" ? 8 : 7 });
+      } else assert.equal(existsSync(result.projectFile), false);
+    }
+  }
+});
+
+test("confirming Project rejects concurrent changes without creating or overwriting its file", async (t) => {
+  for (const changedLayer of ["global", "project"] as const) {
+    const result = await run(t, ["scope", "confirm", "cancel"], {
+      trusted: true, global: { maxLevels: 5 },
+      onMenu: (menu, _index, files) => {
+        if (menu.title !== "Enable project settings?") return;
+        const file = changedLayer === "global" ? files.userFile : files.projectFile;
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, JSON.stringify({ maxLevels: 8 }));
+      },
+    });
+    assert.equal(result.applied, 0);
+    assert.equal(result.value(2, "scope"), "Global");
+    assert.ok(result.notifications.some((message) => /Settings changed on disk.*Reopen settings/.test(message)));
+    assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")),
+      { maxLevels: changedLayer === "global" ? 8 : 5 });
+    if (changedLayer === "project")
+      assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")), { maxLevels: 8 });
+    else assert.equal(existsSync(result.projectFile), false);
+  }
+});
+
+test("confirming Global rejects concurrent changes without deleting the project file or dropping edits", async (t) => {
+  for (const changedLayer of ["global", "project"] as const) {
+    const result = await run(t, ["maxLevels", "9", "scope", "confirm", "cancel"], {
+      trusted: true, global: { maxLevels: 5 }, project: { maxLevels: 7 },
+      onMenu: (menu, _index, files) => {
+        if (!menu.title.startsWith("Clear project settings")) return;
+        writeFileSync(changedLayer === "global" ? files.userFile : files.projectFile,
+          JSON.stringify({ maxLevels: 8 }));
+      },
+    });
+    assert.equal(result.applied, 0);
+    assert.equal(result.value(3, "scope"), "Current Project");
+    assert.equal(result.value(3, "maxLevels"), "9");
+    assert.match(result.menus[3]!.title, /unsaved/);
+    assert.ok(result.notifications.some((message) => /Settings changed on disk.*Reopen settings/.test(message)));
+    assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")),
+      { maxLevels: changedLayer === "global" ? 8 : 5 });
+    assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")),
+      { maxLevels: changedLayer === "project" ? 8 : 7 });
+  }
+});
+
+test("invalid files warn on opening and reloading and contribute no values or dots", async (t) => {
+  const result = await run(t, ["scope", "confirm", "cancel"], {
+    trusted: true,
+    global: JSON.stringify({ maxLevels: 5, unknownSetting: true }),
+    project: "{",
+  });
+  const globalWarnings = result.notifications.filter((message) => message.startsWith(result.userFile + ":"));
+  const projectWarnings = result.notifications.filter((message) => message.startsWith(result.projectFile + ":"));
+  assert.equal(globalWarnings.length, 2, "initial and post-switch reload both report invalid global settings");
+  assert.match(globalWarnings[0]!, /Unknown settings key: unknownSetting/);
+  assert.equal(projectWarnings.length, 1);
+  assert.match(projectWarnings[0]!, /Invalid JSON/);
+  assert.ok(result.notificationTypes.every((type) => type === "warning"));
+  assert.equal(result.value(0, "maxLevels"), String(DEFAULT_MANAGER_SETTINGS.maxLevels));
+  assert.equal(savedIndicators(result.menus[0]!, "maxLevels"), "   ");
+  assert.equal(result.value(0, "scope"), "Current Project", "invalid project file can still be explicitly cleared");
+  assert.equal(result.value(2, "scope"), "Global");
+  assert.equal(existsSync(result.projectFile), false);
+  assert.deepEqual(result.appliedSettings[0], DEFAULT_MANAGER_SETTINGS);
+});
+
+test("destructive scope warning renders delete, discard and no-undo consequences at 60x12", async (t) => {
+  const result = await run(t, ["scope", "cancel", "cancel"], {
+    trusted: true, width: 60, rows: 12, global: { maxLevels: 5 }, project: { maxLevels: 7 },
+  });
+  const confirmation = result.renders[1]!;
+  const text = stripTerminalSequences(confirmation.join("\n"));
+  assert.match(text, /Delete project file now\./);
+  assert.match(text, /Discard edits\./);
+  assert.match(text, /No undo\./);
+  assert.equal(result.menus[1]!.selectedId, "cancel");
+  assert.equal(result.applied, 0);
+  assert.ok(result.renders.every((lines) => lines.every((line) => visibleWidth(line) <= 60)));
+  assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")), { maxLevels: 7 });
+});
+
+test("settings values are read from layers rather than stale runtime settings", async (t) => {
+  const result = await run(t, ["cancel"], {
+    trusted: true,
+    settings: { ...DEFAULT_MANAGER_SETTINGS, maxLevels: 9, widgetMode: "minimal" },
+    global: { maxLevels: 5 },
+    project: { maxThreads: 20 },
+  });
+  assert.equal(result.value(0, "maxLevels"), "5");
+  assert.equal(result.value(0, "maxThreads"), "20");
+  assert.equal(result.value(0, "widgetMode"), "Full");
+  assert.doesNotMatch(result.menus[0]!.title, /unsaved/);
+  assert.equal(result.applied, 0);
+});
+
+const provenanceTheme = {
+  fg: (color: string, text: string) => `<${color}>${text}</${color}>`,
+} as Theme;
+const savedIndicators = (menu: Menu, id: string) => {
+  const row = menu.rows.find((row) => row.id === id)!;
+  return row.renderIndicators?.(provenanceTheme) ?? "";
+};
+
+test("saved provenance distinguishes both layers, equal values, and projects reverting a default", async (t) => {
+  for (const width of [20, 40, 80]) {
+    const result = await run(t, ["maxLevels", "8", "cancel"], {
+      trusted: true, width,
+      global: { maxLevels: 5, widgetMode: "minimal", maxConcurrent: DEFAULT_MANAGER_SETTINGS.maxConcurrent },
+      project: { maxLevels: DEFAULT_MANAGER_SETTINGS.maxLevels, widgetMode: "minimal", maxConcurrent: 8 },
+    });
+    assert.equal(result.value(0, "maxLevels"), String(DEFAULT_MANAGER_SETTINGS.maxLevels));
+    assert.equal(savedIndicators(result.menus[0]!, "maxLevels"),
+      "<accent>●</accent> <warning>●</warning>");
+    assert.equal(savedIndicators(result.menus[0]!, "widgetMode"), "<accent>●</accent>  ",
+      "project value equal to global does not count as changed");
+    assert.equal(savedIndicators(result.menus[0]!, "maxConcurrent"), "  <warning>●</warning>",
+      "explicit global value equal to default does not count as changed");
+    assert.equal(savedIndicators(result.menus[0]!, "modelSelection"), "   ");
+    assert.equal(savedIndicators(result.menus[1]!, "maxLevels"), savedIndicators(result.menus[0]!, "maxLevels"),
+      "unsaved edits do not change saved provenance");
+    assert.doesNotMatch(result.menus[0]!.rows.find((row) => row.id === "maxLevels")!.help!, /Dots|Saved:/);
+    const text = stripTerminalSequences(result.renders[0]!.join("\n"));
+    assert.match(text, /Saved:/);
+    assert.match(text, /Global/);
+    assert.match(text.replace(/[│\n]/g, " ").replace(/\s+/g, " "), /Current Project/);
+    assert.match(text, /Both/);
+    assert.ok(result.renders.every((lines) => lines.every((line) => visibleWidth(line) <= width)));
+    assert.equal(result.menus[1]!.selectedId, "maxLevels", "the captured final frame focuses the changed setting");
+    assert.ok(stripTerminalSequences(result.renders.at(-1)!.join("\n")).includes("● ●"),
+      "both saved-layer dots render when Maximum levels is selected, including narrow viewports");
+  }
+});
+
+test("saved legend keeps themed dots in a fixed bottom row, outside muted hints", async (t) => {
+  const uiTheme = {
+    fg: (color: string, text: string) => {
+      const code = { accent: 35, warning: 33, muted: 90 }[color];
+      return code ? `\x1b[${code}m${text}\x1b[0m` : text;
+    },
+  } as Theme;
+  const result = await run(t, ["maxLevels", "8", "cancel"], { uiTheme });
+  assert.ok(result.renders.some((frame) => frame.some((line) => line.includes("Saved:"))));
+  for (const lines of result.renders.filter((frame) => frame.some((line) => line.includes("Saved:")))) {
+    const legendIndex = lines.findIndex((line) => line.includes("Saved:"));
+    assert.equal(legendIndex, lines.length - 4, "legend stays immediately above the footer separator");
+    const legend = lines[legendIndex]!;
+    assert.match(legend, /\x1b\[35m●\x1b\[0m Global/);
+    assert.match(legend, /\x1b\[33m●\x1b\[0m Current Project/);
+    assert.match(legend, /\x1b\[35m●\x1b\[0m \x1b\[33m●\x1b\[0m Both/);
+  }
+});
+
+test("Footer aggregate provenance covers all three settings while the submenu marks each independently", async (t) => {
+  const result = await run(t, ["costDisplay", "icon", "money", "back", "cancel"], {
+    trusted: true,
+    global: { costDisplay: "pi-status", costValue: "total" },
+    project: { costDisplay: "pi-status", costIcon: "wallet" },
+  });
+  assert.equal(savedIndicators(result.menus[0]!, "costDisplay"),
+    "<accent>●</accent> <warning>●</warning>");
+  assert.equal(result.menus[0]!.rows.find((row) => row.id === "costDisplay")!.label, "[lab] Footer display");
+  assert.equal(savedIndicators(result.menus[1]!, "location"), "<accent>●</accent>  ");
+  assert.equal(savedIndicators(result.menus[1]!, "value"), "<accent>●</accent>  ");
+  assert.equal(savedIndicators(result.menus[1]!, "icon"), "  <warning>●</warning>");
+  assert.equal(savedIndicators(result.menus[1]!, "back"), "");
+  assert.equal(savedIndicators(result.menus[3]!, "icon"), "  <warning>●</warning>",
+    "changing the draft icon keeps the persisted dot");
+  assert.equal(result.applied, 0);
+  assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")), { costDisplay: "pi-status", costIcon: "wallet" });
+});
+
+test("sparse Project saves inherit future global changes and Restore defaults removes the project file", async (t) => {
+  const saved = await run(t, ["maxThreads", "9", "save"], {
+    trusted: true, global: { maxLevels: 5, widgetMode: "minimal" }, project: {},
+  });
+  assert.deepEqual(JSON.parse(readFileSync(saved.projectFile, "utf8")), { maxThreads: 9 });
+  writeFileSync(saved.userFile, JSON.stringify({ maxLevels: 6, widgetMode: "full" }));
+  const reopened = await run(t, ["cancel"], { trusted: true, root: saved.root });
+  assert.equal(reopened.value(0, "maxLevels"), "6");
+  assert.equal(reopened.value(0, "widgetMode"), "Full");
+  assert.equal(reopened.value(0, "maxThreads"), "9");
+  const restored = await run(t, ["defaults", "project", "cancel"], { trusted: true, root: saved.root });
+  assert.equal(existsSync(restored.projectFile), false);
+  assert.deepEqual(restored.loaded.settings, { ...DEFAULT_MANAGER_SETTINGS, maxLevels: 6, widgetMode: "full" });
+  assert.deepEqual(JSON.parse(readFileSync(restored.userFile, "utf8")), { maxLevels: 6, widgetMode: "full" });
+});
+
+for (const width of [20, 40, 80]) {
+  test(`scope confirmation and two-layer settings fit bordered frames at width ${width}`, async (t) => {
+    const result = await run(t, ["scope", "confirm", "scope", "cancel", "cancel"], {
+      trusted: true, width, global: { maxLevels: 5 },
+    });
+    assert.equal(result.menus[1]!.selectedId, "cancel");
+    assert.equal(result.menus[3]!.selectedId, "cancel");
+    assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")), {});
+    assert.equal(result.applied, 0);
+    assert.ok(result.renders.every((lines) => lines.every((line) => visibleWidth(line) <= width)));
+  });
+}
 
 test("Tool Filtering saves every mode", async (t) => {
   for (const [mode, label] of [
@@ -401,7 +801,8 @@ test("Tool Filtering saves every mode", async (t) => {
     assert.equal(result.applied, 1);
     assert.equal(result.loaded.settings.toolFiltering, mode);
     assert.equal(result.loaded.diagnostics.length, 0);
-    assert.equal(JSON.parse(readFileSync(result.userFile, "utf8")).toolFiltering, mode);
+    assert.equal(JSON.parse(readFileSync(result.userFile, "utf8")).toolFiltering,
+      mode === DEFAULT_MANAGER_SETTINGS.toolFiltering ? undefined : mode);
   }
 });
 
@@ -420,7 +821,7 @@ test("Tool Filtering selection and chooser cancellation remain draft-only", asyn
 });
 
 test("Tool Filtering saves to a trusted project and restores defaults without saving on cancel", async (t) => {
-  const saved = await run(t, ["toolFiltering", "all-except-blocked", "save"], { trusted: true });
+  const saved = await run(t, ["scope", "confirm", "toolFiltering", "all-except-blocked", "save"], { trusted: true });
   assert.equal(saved.applied, 1);
   assert.equal(saved.loaded.settings.toolFiltering, "all-except-blocked");
   assert.equal(
@@ -429,11 +830,11 @@ test("Tool Filtering saves to a trusted project and restores defaults without sa
   );
   assert.equal(existsSync(saved.userFile), false);
 
-  const restored = await run(t, ["toolFiltering", "all", "defaults", "cancel"]);
+  const restored = await run(t, ["toolFiltering", "all", "defaults", "user", "cancel"]);
   assert.equal(restored.value(2, "toolFiltering"), "All");
-  assert.equal(restored.value(3, "toolFiltering"), "Allowed (except blocked)");
-  assert.doesNotMatch(restored.menus[3]!.title, /unsaved/);
-  assert.equal(restored.applied, 0);
+  assert.equal(restored.value(4, "toolFiltering"), "Allowed (except blocked)");
+  assert.doesNotMatch(restored.menus[4]!.title, /unsaved/);
+  assert.equal(restored.applied, 1);
   assert.equal(existsSync(restored.userFile), false);
 });
 
@@ -465,7 +866,8 @@ test("Status Widget saves each mode", async (t) => {
     assert.equal(result.applied, 1);
     assert.equal(result.loaded.settings.widgetMode, mode);
     assert.equal(result.loaded.diagnostics.length, 0);
-    assert.equal(JSON.parse(readFileSync(result.userFile, "utf8")).widgetMode, mode);
+    assert.equal(JSON.parse(readFileSync(result.userFile, "utf8")).widgetMode,
+      mode === DEFAULT_MANAGER_SETTINGS.widgetMode ? undefined : mode);
   }
 });
 
@@ -482,15 +884,15 @@ test("Status Widget cancellation leaves settings unchanged and defaults restore 
   assert.doesNotMatch(escaped.menus[2]!.title, /unsaved/);
   assert.equal(escaped.loaded.settings.widgetMode, "full");
 
-  const restored = await run(t, ["defaults", "save"], {
+  const restored = await run(t, ["defaults", "user", "cancel"], {
     settings: { ...DEFAULT_MANAGER_SETTINGS, widgetMode: "minimal" },
   });
-  assert.equal(restored.value(1, "widgetMode"), "Full");
+  assert.equal(restored.value(2, "widgetMode"), "Full");
   assert.equal(restored.loaded.settings.widgetMode, "full");
 });
 
 test("Status Widget saves to a trusted project", async (t) => {
-  const result = await run(t, ["widgetMode", "minimal", "save"], { trusted: true });
+  const result = await run(t, ["scope", "confirm", "widgetMode", "minimal", "save"], { trusted: true });
   assert.equal(result.applied, 1);
   assert.equal(JSON.parse(readFileSync(result.projectFile, "utf8")).widgetMode, "minimal");
   assert.equal(existsSync(result.userFile), false);
@@ -508,10 +910,10 @@ for (const width of [32, 80]) {
   });
 }
 
-test("[labs] Final Recap toggles and saves to both scopes", async (t) => {
+test("[lab] Final Recap toggles and saves to both scopes", async (t) => {
   const enabled = await run(t, ["finalRecap", "save"]);
   const field = enabled.menus[0]!.rows.find((row) => row.id === "finalRecap")!;
-  assert.equal(field.label, "[labs] Final Recap");
+  assert.equal(field.label, "[lab] Final Recap");
   assert.equal(field.value, "Off");
   assert.equal(enabled.value(1, "finalRecap"), "On");
   assert.match(enabled.menus[1]!.title, /unsaved/);
@@ -520,16 +922,16 @@ test("[labs] Final Recap toggles and saves to both scopes", async (t) => {
   assert.equal(JSON.parse(readFileSync(enabled.userFile, "utf8")).finalRecap, true);
 
   const disabled = await run(t, ["finalRecap", "save"], {
-    settings: { ...DEFAULT_MANAGER_SETTINGS, finalRecap: true }, trusted: true,
+    global: { finalRecap: true }, project: {}, trusted: true,
   });
   assert.equal(disabled.value(1, "finalRecap"), "Off");
   assert.equal(disabled.loaded.settings.finalRecap, false);
   assert.equal(disabled.applied, 1);
   assert.equal(JSON.parse(readFileSync(disabled.projectFile, "utf8")).finalRecap, false);
-  assert.equal(existsSync(disabled.userFile), false);
+  assert.deepEqual(JSON.parse(readFileSync(disabled.userFile, "utf8")), { finalRecap: true });
 });
 
-test("[labs] Final Recap cancellation, toggle reversal and restore-defaults keep it opt-in", async (t) => {
+test("[lab] Final Recap cancellation, toggle reversal and restore-defaults keep it opt-in", async (t) => {
   const cancelled = await run(t, ["finalRecap", "cancel"]);
   assert.equal(cancelled.applied, 0);
   assert.equal(existsSync(cancelled.userFile), false);
@@ -537,15 +939,15 @@ test("[labs] Final Recap cancellation, toggle reversal and restore-defaults keep
   const reverted = await run(t, ["finalRecap", "finalRecap", "save"]);
   assert.doesNotMatch(reverted.menus[2]!.title, /unsaved/);
   assert.equal(reverted.loaded.settings.finalRecap, false);
-  const restored = await run(t, ["defaults", "save"], {
+  const restored = await run(t, ["defaults", "user", "cancel"], {
     settings: { ...DEFAULT_MANAGER_SETTINGS, finalRecap: true },
   });
-  assert.equal(restored.value(1, "finalRecap"), "Off");
+  assert.equal(restored.value(2, "finalRecap"), "Off");
   assert.equal(restored.loaded.settings.finalRecap, false);
 });
 
 for (const width of [32, 80]) {
-  test(`[labs] Final Recap renders a bordered settings frame at width ${width}`, async (t) => {
+  test(`[lab] Final Recap renders a bordered settings frame at width ${width}`, async (t) => {
     const result = await run(t, ["finalRecap", "cancel"], { width });
     assert.ok(result.renders.every((lines) => lines[0]!.includes("Agents settings")));
     assert.equal(result.value(1, "finalRecap"), "On");
@@ -561,19 +963,246 @@ test("组件风格可保存，取消保留原值，恢复默认使用 jielumoon"
   const canceled = await run(t, ["widgetStyle", "default", "cancel"]);
   assert.equal(canceled.applied, 0);
   assert.equal(canceled.loaded.settings.widgetStyle, "jielumoon");
-  const restored = await run(t, ["defaults", "save"], {
+  const restored = await run(t, ["defaults", "user", "cancel"], {
     settings: { ...DEFAULT_MANAGER_SETTINGS, widgetStyle: "default" },
   });
   assert.equal(restored.loaded.settings.widgetStyle, "jielumoon");
 });
 
-test("[labs] Cost display offers and saves all three transports", async (t) => {
+test("Footer display opens a submenu and saves all three locations with integration IDs", async (t) => {
   for (const mode of ["pi-footer-event", "pi-footer-status", "pi-status"] as const) {
-    const result = await run(t, ["costDisplay", mode, "save"]);
-    assert.equal(result.menus[1]!.title, "[labs] Cost display");
-    assert.deepEqual(result.menus[1]!.rows.map((row) => row.id), ["pi-footer-event", "pi-footer-status", "pi-status"]);
-    assert.equal(result.value(0, "costDisplay"), "pi-footer status key");
+    const result = await run(t, ["costDisplay", "location", mode, "back", "save"]);
+    assert.equal(result.menus[0]!.rows.find((row) => row.id === "costDisplay")!.label, "[lab] Footer display");
+    assert.equal(result.menus[1]!.title, "[lab] Footer display");
+    assert.deepEqual(result.menus[1]!.rows.map((row) => row.id), ["location", "value", "icon", "back"]);
+    const locations = result.menus[2]!.rows;
+    assert.deepEqual(locations.map((row) => row.id), ["pi-status", "pi-footer-status", "pi-footer-event"]);
+    assert.equal(locations[1]!.value, "subagent_cost");
+    assert.equal(locations[2]!.value, "subagent_cost");
+    assert.match(locations[2]!.help!, /pi-footer:update-widget/);
     assert.equal(result.loaded.settings.costDisplay, mode);
     assert.equal(result.applied, 1);
   }
+});
+
+test("Footer display saves both cost values independently of location", async (t) => {
+  for (const value of ["subagents", "total"] as const) {
+    const result = await run(t, ["costDisplay", "value", value, "back", "save"]);
+    assert.deepEqual(result.menus[2]!.rows.map((row) => row.id), ["subagents", "total"]);
+    assert.equal(result.loaded.settings.costValue, value);
+    assert.equal(result.loaded.settings.costDisplay, DEFAULT_MANAGER_SETTINGS.costDisplay);
+  }
+});
+
+test("Footer icon offers three previews from the draft Nerd Font setting", async (t) => {
+  for (const nerd of [false, true]) {
+    for (const icon of ["money", "coins", "wallet"] as const) {
+      const result = await run(t, [
+        ...(nerd ? ["nerdFontIcons"] : []),
+        "costDisplay", "icon", icon, "back", "save",
+      ]);
+      const picker = result.menus.find((menu) => menu.title.startsWith("Footer icon"))!;
+      assert.equal(picker.title, `Footer icon · ${nerd ? "Nerd Font" : "Emoji"}`);
+      assert.deepEqual(picker.rows.map((row) => row.id), ["money", "coins", "wallet"]);
+      assert.deepEqual(picker.rows.map((row) => row.value), nerd ? ["\uf0d6", "\uede8", "\uee1e"] : ["💵", "🪙", "👛"]);
+      assert.equal(result.loaded.settings.costIcon, icon);
+      assert.equal(result.loaded.settings.nerdFontIcons, nerd);
+    }
+  }
+});
+
+test("Footer edits remain draft-only, picker Esc preserves values, and defaults reset choices", async (t) => {
+  const cancelled = await run(t, ["costDisplay", "location", "pi-status", "value", "total", "icon", "wallet", "back", "cancel"]);
+  assert.equal(cancelled.applied, 0);
+  assert.equal(existsSync(cancelled.userFile), false);
+  const settings = { ...DEFAULT_MANAGER_SETTINGS, costDisplay: "pi-status", costValue: "total", costIcon: "wallet" } as const;
+  const escaped = await run(t, ["costDisplay", "location", undefined, "value", undefined, "icon", undefined, undefined, "save"], { settings });
+  assert.equal(escaped.loaded.settings.costDisplay, "pi-status");
+  assert.equal(escaped.loaded.settings.costValue, "total");
+  assert.equal(escaped.loaded.settings.costIcon, "wallet");
+  const restored = await run(t, ["defaults", "user", "cancel"], { settings });
+  assert.deepEqual(restored.loaded.settings, DEFAULT_MANAGER_SETTINGS);
+});
+
+test("Footer submenu and pickers fit narrow terminals and save to project scope", async (t) => {
+  for (const width of [20, 40, 60]) {
+    const result = await run(t, ["scope", "confirm", "costDisplay", "location", "pi-footer-event", "value", "total", "icon", "coins", "back", "save"], { width, trusted: true });
+    assert.ok(result.renders.every((lines) => lines.every((line) => visibleWidth(line) <= width)));
+    assert.equal(result.loaded.settings.costValue, "total");
+    assert.equal(result.loaded.settings.costIcon, "coins");
+    assert.equal(existsSync(result.projectFile), true);
+  }
+});
+
+test("[lab] Enable subagent extensions warns, toggles, saves and restores default off", async (t) => {
+  const enabled = await run(t, ["subagentExtensions", "save"]);
+  const row = enabled.menus[0]!.rows.find((row) => row.id === "subagentExtensions")!;
+  assert.equal(row.label, "[lab] Enable subagent extensions");
+  assert.equal(row.value, "Off");
+  assert.match(row.help!, /Experimental/);
+  assert.match(row.help!, /Bugs and unintended consequences/);
+  assert.match(row.help!, /separate subagent sessions/);
+  assert.match(row.help!, /configured user\/trusted-project extension hooks/);
+  assert.match(row.help!, /not CLI-only or inline extensions/);
+  const limitationsUrl =
+    "https://github.com/championswimmer/pi-subagent-manager/blob/main/docs/subagent-extension-limitations.md";
+  assert.ok(row.help!.includes(`Read limitations: ${limitationsUrl}`));
+  assert.ok(existsSync(new URL("../docs/subagent-extension-limitations.md", import.meta.url)));
+  assert.equal(enabled.loaded.settings.subagentExtensions, true);
+  assert.equal(enabled.applied, 1);
+  const disabled = await run(t, ["subagentExtensions", "save"], {
+    settings: { ...DEFAULT_MANAGER_SETTINGS, subagentExtensions: true },
+  });
+  assert.equal(disabled.loaded.settings.subagentExtensions, false);
+  const cancelled = await run(t, ["subagentExtensions", "cancel"]);
+  assert.equal(cancelled.applied, 0);
+  assert.equal(existsSync(cancelled.userFile), false);
+  const defaults = await run(t, ["defaults", "user", "cancel"], {
+    settings: { ...DEFAULT_MANAGER_SETTINGS, subagentExtensions: true },
+  });
+  assert.equal(defaults.loaded.settings.subagentExtensions, false);
+  for (const width of [20, 40, 80]) {
+    const narrow = await run(t, ["subagentExtensions", "save"], { width, trusted: true });
+    assert.equal(narrow.loaded.settings.subagentExtensions, true);
+    assert.ok(narrow.renders.every((lines) => lines.every((line) => visibleWidth(line) <= width)));
+  }
+});
+test("Nerd Fonts off filters loader previews, uses ASCII fallback, and saves non-Nerd selections", async (t) => {
+  const styles = ["braille", "ascii", "ascii-star", "ascii-pulse"] as const;
+  for (const loaderStyle of styles) {
+    const result = await run(t, ["loaderStyle", loaderStyle, "save"]);
+    assert.equal(result.value(0, "loaderStyle"), AGENT_LOADERS.ascii.label);
+    assert.deepEqual(
+      result.menus[1]!.rows.map((row) => row.id),
+      [...styles],
+    );
+    assert.equal(result.menus[1]!.selectedId, "ascii");
+    for (const row of result.menus[1]!.rows) {
+      assert.doesNotMatch(row.value!, /\p{Co}/u);
+      assert.doesNotMatch(row.help!, /Requires \[lab\] Nerd Font icons On/);
+    }
+    assert.equal(result.loaded.settings.loaderStyle, loaderStyle);
+    assert.equal(result.loaded.settings.nerdFontIcons, false);
+    assert.equal(result.value(2, "loaderStyle"), AGENT_LOADERS[loaderStyle].label);
+  }
+});
+
+test("turning Nerd Fonts off preserves the saved family and turning them back on restores it", async (t) => {
+  const settings = {
+    ...DEFAULT_MANAGER_SETTINGS,
+    nerdFontIcons: true,
+    loaderStyle: "hourglass",
+  } as const;
+  const off = await run(t, ["nerdFontIcons", "loaderStyle", undefined, "save"], { settings });
+  assert.equal(off.value(0, "loaderStyle"), AGENT_LOADERS.hourglass.label);
+  assert.equal(off.value(1, "loaderStyle"), AGENT_LOADERS.ascii.label);
+  assert.equal(off.menus[2]!.selectedId, "ascii");
+  assert.equal(off.loaded.settings.loaderStyle, "hourglass");
+  assert.equal(off.loaded.settings.nerdFontIcons, false);
+  const restored = await run(
+    t,
+    ["nerdFontIcons", "nerdFontIcons", "loaderStyle", undefined, "save"],
+    { settings },
+  );
+  assert.equal(restored.value(2, "loaderStyle"), AGENT_LOADERS.hourglass.label);
+  assert.equal(restored.menus[3]!.selectedId, "hourglass");
+  assert.deepEqual(
+    restored.menus[3]!.rows.map((row) => row.id),
+    [...LOADER_STYLES],
+  );
+  assert.equal(restored.loaded.settings.loaderStyle, "hourglass");
+});
+
+const ELIGIBLE = () => ({ eligible: true }) as ChecklistStatus;
+const UNAVAILABLE = (reason = "pi-checklist task meta is disabled") => () => ({ eligible: false, reason }) as ChecklistStatus;
+
+test("[lab] Checklist integration row is always visible with requirements, muted when unavailable", async (t) => {
+  for (const status of [undefined, UNAVAILABLE(), ELIGIBLE]) {
+    const result = await run(t, ["cancel"], { checklistStatus: status });
+    const row = result.menus[0]!.rows.find((row) => row.id === "checklistIntegration")!;
+    assert.ok(row, "row is always present");
+    assert.equal(row.label, "[lab] Checklist integration");
+    assert.match(row.help!, /pi-checklist ≥3\.0\.0/);
+    assert.match(row.help!, /\/checklist settings meta/);
+    assert.match(row.help!, /meta\.agent/);
+    assert.match(row.help!, /Off by default/);
+    if (status === ELIGIBLE) {
+      assert.equal(row.value, "Off");
+      assert.equal(row.valueColor, undefined);
+    } else {
+      assert.equal(row.value, "Off · unavailable");
+      assert.equal(row.valueColor, "muted");
+      assert.match(row.help!, /Cannot be turned On/);
+    }
+  }
+  const reason = await run(t, ["cancel"], { checklistStatus: UNAVAILABLE("pi-checklist 2.9.0 is unsupported") });
+  assert.match(reason.menus[0]!.rows.find((row) => row.id === "checklistIntegration")!.help!, /2\.9\.0 is unsupported/);
+});
+
+test("[lab] Checklist integration cannot be turned on while ineligible, nothing is saved", async (t) => {
+  const result = await run(t, ["checklistIntegration", "save"], { checklistStatus: UNAVAILABLE("meta is off") });
+  assert.equal(result.value(1, "checklistIntegration"), "Off · unavailable");
+  assert.ok(result.notifications.some((message) => /cannot be enabled: meta is off/.test(message)));
+  assert.ok(result.notificationTypes.includes("warning"));
+  assert.equal(result.loaded.settings.checklistIntegration, false);
+});
+
+test("[lab] Checklist integration toggles and saves only while eligible", async (t) => {
+  const on = await run(t, ["checklistIntegration", "save"], { checklistStatus: ELIGIBLE });
+  assert.equal(on.value(1, "checklistIntegration"), "On");
+  assert.equal(on.loaded.settings.checklistIntegration, true);
+  assert.equal(on.applied, 1);
+  const off = await run(t, ["checklistIntegration", "save"], {
+    settings: { ...DEFAULT_MANAGER_SETTINGS, checklistIntegration: true },
+    checklistStatus: ELIGIBLE,
+  });
+  assert.equal(off.loaded.settings.checklistIntegration, false);
+  const cancelled = await run(t, ["checklistIntegration", "cancel"], { checklistStatus: ELIGIBLE });
+  assert.equal(cancelled.applied, 0);
+  assert.equal(existsSync(cancelled.userFile), false);
+});
+
+test("[lab] Saved-On checklist integration shows inactive when unavailable and can still be turned Off", async (t) => {
+  const settings = { ...DEFAULT_MANAGER_SETTINGS, checklistIntegration: true };
+  const shown = await run(t, ["cancel"], { settings, checklistStatus: UNAVAILABLE() });
+  const row = shown.menus[0]!.rows.find((row) => row.id === "checklistIntegration")!;
+  assert.equal(row.value, "On · inactive (unavailable)");
+  assert.match(row.help!, /Saved On but inactive/);
+  const off = await run(t, ["checklistIntegration", "save"], { settings, checklistStatus: UNAVAILABLE() });
+  assert.equal(off.loaded.settings.checklistIntegration, false);
+  assert.equal(off.applied, 1);
+  // Saving other changes does not disturb a stored On that is merely inactive.
+  const keep = await run(t, ["finalRecap", "save"], { settings, global: settings, checklistStatus: UNAVAILABLE() });
+  assert.equal(keep.loaded.settings.checklistIntegration, true);
+});
+
+test("[lab] Checklist integration eligibility is rechecked at toggle and at save", async (t) => {
+  let eligible = true;
+  const status = () => ({ eligible, reason: "meta was disabled" }) as ChecklistStatus;
+  const toggled = await run(t, ["checklistIntegration", "save"], {
+    checklistStatus: status,
+    onMenu: (_menu, index) => { if (index === 1) eligible = false; },
+  });
+  assert.ok(toggled.notifications.some((message) => /cannot be enabled: meta was disabled/.test(message)));
+  assert.equal(toggled.loaded.settings.checklistIntegration, false);
+  assert.equal(toggled.applied, 0);
+  eligible = true;
+  const drift = await run(t, ["checklistIntegration", "save"], {
+    checklistStatus: status,
+    onMenu: (menu, _index) => { if (menu.rows.find((row) => row.id === "checklistIntegration")?.value === "On") eligible = false; },
+  });
+  assert.equal(drift.loaded.settings.checklistIntegration, false);
+  assert.equal(drift.applied, 0);
+  assert.ok(drift.notificationTypes.includes("error"));
+  assert.ok(drift.notifications.some((message) => /cannot be enabled: meta was disabled/.test(message)));
+});
+
+test("[lab] Checklist integration status errors fail closed and defaults restore Off", async (t) => {
+  const throwing = await run(t, ["checklistIntegration", "cancel"], { checklistStatus: () => { throw new Error("boom"); } });
+  assert.equal(throwing.value(1, "checklistIntegration"), "Off · unavailable");
+  const defaults = await run(t, ["defaults", "user", "cancel"], {
+    settings: { ...DEFAULT_MANAGER_SETTINGS, checklistIntegration: true },
+    checklistStatus: ELIGIBLE,
+  });
+  assert.equal(defaults.loaded.settings.checklistIntegration, false);
 });

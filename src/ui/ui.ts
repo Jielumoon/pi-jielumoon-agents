@@ -24,7 +24,6 @@ import {
 import {
   AGENT_COLORS,
   ConfigStore,
-  diffAgentSettings,
   parseAgentType,
   serializeAgentType,
 } from "../prefs/config.ts";
@@ -97,7 +96,7 @@ export function agentTypeLabel(
   const role =
     nerdFontIcons && typeof icon === "string" && /^\p{Co}$/u.test(icon) ? `${icon} ` : "";
   const progress =
-    nerdFontIcons && loaderIcon && isAgentLoaderGlyph(loaderIcon) ? `${loaderIcon} ` : "";
+    loaderIcon && isAgentLoaderGlyph(loaderIcon, nerdFontIcons) ? `${loaderIcon} ` : "";
   return `${progress}${role}${sanitizeText(type)}`;
 }
 
@@ -231,6 +230,8 @@ interface AgentWidgetRenderOptions {
   loaderStyle?: LoaderStyle;
   /** RPC snapshots use a static running frame and never start an animation. */
   animate?: boolean;
+  /** Minimal line is a session collapse of full: Left steps back to full, not the browser. */
+  expandHint?: boolean;
 }
 
 function agentWidgetStatus(
@@ -382,6 +383,7 @@ export function renderAgentSummary(
     nerdFontIcons = false,
     animate = true,
     loaderStyle = "circle",
+    expandHint = false,
   }: AgentWidgetRenderOptions = {},
 ): string[] {
   const agents = new Map<string, ThreadView>();
@@ -425,7 +427,7 @@ export function renderAgentSummary(
         return theme.fg(color, `${progress ? `${progress} ` : ""}${counts[state]} ${state}`);
       })
       .join(theme.fg("muted", ", ")) +
-    (showBrowserHint ? theme.fg("muted", " · ← browser") : "");
+    (showBrowserHint ? theme.fg("muted", expandHint ? " · ← expand" : " · ← browser") : "");
   const right = theme.fg("muted", `↑${formatCount(input)} ↓${formatCount(output)}`);
   return [fitLine(left, right, Math.max(0, width))];
 }
@@ -457,6 +459,8 @@ export function updateWidget(
   rootTurnEnded = false,
   loaderStyle: LoaderStyle = "circle",
   limits: WidgetLimits = { widgetStyle: "jielumoon" },
+  /** True while a configured-full widget is session-collapsed to the minimal line. */
+  sessionCollapsed = false,
 ): void {
   if (!ctx.hasUI) return;
   if (limits.widgetStyle === "jielumoon") {
@@ -490,11 +494,8 @@ export function updateWidget(
     "pi-subagent",
     (tui) => {
       let timer: ReturnType<typeof setInterval> | undefined;
-      if (snapshot.some(isLive) && (mode === "full" || nerdFontIcons)) {
-        timer = setInterval(
-          () => tui.requestRender(),
-          nerdFontIcons ? AGENT_PROGRESS_INTERVAL : 1000,
-        );
+      if (snapshot.some(isLive)) {
+        timer = setInterval(() => tui.requestRender(), AGENT_PROGRESS_INTERVAL);
         timer.unref();
       }
       return {
@@ -503,6 +504,7 @@ export function updateWidget(
             showBrowserHint: !settled,
             nerdFontIcons,
             loaderStyle,
+            expandHint: sessionCollapsed,
           }),
         invalidate: () => {},
         dispose: () => {
@@ -967,7 +969,7 @@ const EDIT_FIELD_LABELS: Record<EditMenuAction, string> = {
   "tools.allow": "Allowed tools",
   "tools.block": "Blocked tools",
   color: "Color",
-  icon: "[labs] Icon",
+  icon: "[lab] Icon",
   systemPrompt: "System prompt",
   "Save scope": "Save scope",
   Source: "Source (read-only)",
@@ -993,7 +995,7 @@ const EDIT_FIELD_HELP: Record<EditMenuAction, string> = {
   "tools.block":
     "Pick session tools to block. Blocked tools take precedence when the policy uses this list.",
   color: "Thread widget color with live preview.",
-  icon: "Paste a single Nerd Font glyph from nerdfonts.com/cheat-sheet (not its name or codepoint).\nLeave blank to remove. Display requires [labs] Nerd Font icons in settings and a Nerd Font in your terminal.",
+  icon: "Paste a single Nerd Font glyph from nerdfonts.com/cheat-sheet (not its name or codepoint).\nLeave blank to remove. Display requires [lab] Nerd Font icons in settings and a Nerd Font in your terminal.",
   systemPrompt: "Edit the Markdown prompt body in a multiline dialog.",
   "Save scope": "Project definitions override global definitions with the same name.",
   Source: "Read-only source. Bundled definitions are copied, never overwritten.",
@@ -1061,7 +1063,7 @@ async function chooseCustomizationMode(
         id: "override",
         label: "Tweak settings",
         value: `${agentName}.yml`,
-        help: "Override only settings (models, tools, thinking, color). The prompt stays bundled and keeps receiving updates. System prompt and name stay locked.",
+        help: "Start with an empty settings overlay; only changed fields are saved. The prompt stays bundled and keeps receiving updates. System prompt and name stay locked.",
       },
       {
         id: "fork",
@@ -1116,6 +1118,44 @@ export async function editAgentTypes(
   );
 }
 
+function agentSourceHelp(store: ConfigStore, name: string): string {
+  const layers = store.getLayers(name);
+  const paths = layers.map((layer) =>
+    `${layer.source ?? "user"} · ${layer.filePath ?? ""}`,
+  ).join("\n");
+  return layers.length > 1
+    ? `${layers.map((layer) => layer.source).join(" → ")}\n${paths}`
+    : paths;
+}
+
+function agentSettingsIndicators(
+  store: ConfigStore,
+  name: string,
+  action: EditMenuAction,
+): (theme: Theme) => string {
+  const hasKey = (scope: "user" | "project") => {
+    const settings = store.getSettingsOverride(name, scope);
+    if (!settings) return false;
+    if (action === "tools.allow" || action === "tools.block") {
+      return Object.hasOwn(settings, "tools") &&
+        (settings.tools === null || Object.hasOwn(settings.tools ?? {}, action.split(".")[1]!));
+    }
+    return Object.hasOwn(settings, action);
+  };
+  const global = hasKey("user");
+  const project = hasKey("project");
+  return (theme) =>
+    (global ? theme.fg("accent", "●") : " ") + " " +
+    (project ? theme.fg("warning", "●") : " ");
+}
+
+function agentSettingsLegend(theme: Theme): string {
+  const global = theme.fg("accent", "●");
+  const project = theme.fg("warning", "●");
+  return theme.fg("muted", "Saved: ") +
+    `${global} Global · ${project} Current Project · ${global} ${project} Both`;
+}
+
 async function editAgentTypesDialog(
   ctx: ExtensionCommandContext,
   store: ConfigStore,
@@ -1137,7 +1177,7 @@ async function editAgentTypesDialog(
         renderLabel: (label: string, theme: Theme) =>
           agentTypeBadge(label, type.color, theme, type.icon, nerdFontIcons),
         value: type.description,
-        help: `${type.source ?? "user"} · ${type.filePath ?? ""}`,
+        help: agentSourceHelp(store, type.name),
       })),
     ]);
     if (selection === undefined) return;
@@ -1160,14 +1200,7 @@ async function editAgentTypesDialog(
       editMode = mode;
     }
     while (true) {
-      const baseForDiff =
-        editMode === "override" && original
-          ? (store.getBase(original.name) ?? original)
-          : undefined;
-      const dirty =
-        editMode === "override" && baseForDiff
-          ? Object.keys(diffAgentSettings(baseForDiff, draft)).length > 1
-          : !original || serializeAgentType(draft) !== originalContent;
+      const dirty = !original || serializeAgentType(draft) !== originalContent;
       const field = await dialogMenu(
         ctx,
         `Edit ${sanitizeText(draft.name)} (unsaved)`,
@@ -1181,6 +1214,9 @@ async function editAgentTypesDialog(
           return {
             id: action,
             label: EDIT_FIELD_LABELS[action],
+            renderIndicators: editMode === "override" && original
+              ? agentSettingsIndicators(store, original.name, action)
+              : undefined,
             valueColor: action === "Save" && dirty ? ("warning" as const) : undefined,
             value:
               action === "Customization"
@@ -1188,9 +1224,9 @@ async function editAgentTypesDialog(
                 : action === "Save" && dirty
                   ? "(changes)"
                   : action === "Source"
-                    ? original?.customization
-                      ? `${original.customization.scope} ${original.customization.kind} over ${original.baseSource ?? "bundled"}`
-                      : (original?.source ?? "New draft")
+                    ? original
+                      ? store.getLayers(original.name).map((layer) => layer.source).join(" → ")
+                      : "New draft"
                     : action === "Save scope"
                       ? saveScope === "user"
                         ? "Global"
@@ -1202,10 +1238,9 @@ async function editAgentTypesDialog(
                           : "",
             help:
               action === "Source"
-                ? original?.customization
-                  ? `Settings file: ${original.customization.filePath}. Base prompt: ${original.baseFilePath ?? "(bundled)"}.`
-                  : (original?.filePath ??
-                    "Not saved yet. Bundled definitions are copied, never overwritten.")
+                ? original
+                  ? agentSourceHelp(store, original.name)
+                  : "Not saved yet. Bundled definitions are copied, never overwritten."
                 : EDIT_FIELD_HELP[action],
           };
         }),
@@ -1213,6 +1248,7 @@ async function editAgentTypesDialog(
           selectedId,
           saveId: "Save",
           footer: "↑↓/Tab fields · Enter edit · Ctrl+S save · Esc cancel",
+          renderLegend: editMode === "override" ? agentSettingsLegend : undefined,
         },
       );
       selectedId = field;

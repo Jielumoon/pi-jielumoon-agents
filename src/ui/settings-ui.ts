@@ -1,19 +1,25 @@
-import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { ConfigStore } from "../prefs/config.ts";
 import {
   canOpenDialog,
   dialogInput,
   dialogMenu,
   withDialogSession,
+  type DialogRow,
 } from "./dialog.ts";
 import {
   DEFAULT_MANAGER_SETTINGS,
   type CostDisplayMode,
+  COST_ICONS,
+  type CostIcon,
+  type CostValue,
   LOADER_STYLES,
   type LoaderStyle,
-  loadManagerSaveScope,
-  saveManagerSaveScope,
-  saveManagerSettings,
+  deleteManagerSettings,
+  loadManagerSettingsLayers,
+  managerSettingsPath,
+  saveManagerOverrides,
+  setManagerProjectSettings,
   type ManagerSettings,
   type ModelSelectionMode,
   type SubagentMode,
@@ -23,7 +29,9 @@ import {
 } from "../prefs/settings.ts";
 import { editAgentTypes } from "./ui.ts";
 import type { ToolEditorOptions } from "./tool-picker.ts";
-import { AGENT_LOADERS } from "./agent-loader.ts";
+import { AGENT_LOADERS, availableLoaderStyles, effectiveLoaderStyle } from "./agent-loader.ts";
+import { costIconGlyph } from "./cost-footer.ts";
+import { CHECKLIST_REQUIREMENTS, type ChecklistStatus } from "../orch/checklist-integration.ts";
 
 const LOADER_OPTIONS = LOADER_STYLES.map((id) => {
   const loader = AGENT_LOADERS[id];
@@ -31,7 +39,7 @@ const LOADER_OPTIONS = LOADER_STYLES.map((id) => {
     id,
     label: loader.label,
     value: `${loader.frames.join(" ")} · ${Object.values(loader.states).join(" ")}`,
-    help: `Each row: all starting/running frames · completed, paused, failed, stopped.\nStarting/running: ${loader.frames.join(" ")}\nCompleted: ${loader.states.completed} · Paused: ${loader.states.paused}\nFailed: ${loader.states.failed} · Stopped: ${loader.states.stopped}\nRequires [labs] Nerd Font icons On. The loader appears before the unchanged role icon.`,
+    help: `Each row: all starting/running frames · completed, paused, failed, stopped.\nStarting/running: ${loader.frames.join(" ")}\nCompleted: ${loader.states.completed} · Paused: ${loader.states.paused}\nFailed: ${loader.states.failed} · Stopped: ${loader.states.stopped}\n${loader.requiresNerdFont ? "Requires [lab] Nerd Font icons On." : id === "braille" ? "Standard Unicode Braille; no Nerd Font needed." : "ASCII only; no special font needed."} The loader appears before the role icon when enabled.`,
   };
 });
 
@@ -126,21 +134,101 @@ const WIDGET_MODE_HELP =
 
 const COST_DISPLAY_OPTIONS = [
   {
-    id: "pi-footer-event",
-    label: "pi-footer event",
-    help: "Publish settled subagent-only USD via pi-footer:update-widget with Widget ID subagent_cost. Add a Pi Event Value widget manually and enable Raw value only. Without an external /footer, retain the combined-cost fallback.",
+    id: "pi-status",
+    label: "Replace Pi status",
+    help: "Show the selected cost in Pi’s status area, without replacing the whole footer. Third-party footers may also consume this status.",
   },
   {
     id: "pi-footer-status",
-    label: "pi-footer status key",
-    help: "Publish settled subagent-only USD under status key subagent_cost for pi-footer’s Extension Status selector, including $0.0000 before any cost settles. Does not replace your footer.",
+    label: "pi-footer status widget",
+    value: "subagent_cost",
+    help: "Status key: subagent_cost\nSelect subagent_cost in pi-footer’s Extension Status widget. Does not replace your footer.",
   },
   {
-    id: "pi-status",
-    label: "Pi status only",
-    help: "Only update Pi’s status with total USD cost: main session + all settled subagents. pi-footer modes show subagent-only cost. No pi-footer events or custom footer. Third-party footers may also consume this status key.",
+    id: "pi-footer-event",
+    label: "pi-footer event",
+    value: "subagent_cost",
+    help: "Event: pi-footer:update-widget\nWidget ID: subagent_cost\nAdd a Pi Event Value widget and enable Raw value only. Without an external /footer, retain the cost fallback.",
   },
 ] as const;
+
+const COST_VALUE_OPTIONS = [
+  { id: "subagents", label: "Only subagent cost", help: "Settled USD cost of all subagents; excludes the main session." },
+  { id: "total", label: "Total cost", help: "Main session USD cost plus all settled subagent costs." },
+] as const;
+
+const COST_ICON_LABELS = { money: "Money", coins: "Coins", wallet: "Wallet" } as const;
+
+type SettingsLayers = ReturnType<typeof loadManagerSettingsLayers>;
+
+/** Persisted changes, not unsaved draft values; theme styling is computed on render. */
+function withProvenance(row: DialogRow, keys: (keyof ManagerSettings)[], layers: SettingsLayers): DialogRow {
+  const globalChanged = keys.some((key) => layers.global[key] !== undefined &&
+    layers.global[key] !== DEFAULT_MANAGER_SETTINGS[key]);
+  const projectChanged = keys.some((key) => layers.project[key] !== undefined &&
+    layers.project[key] !== (layers.global[key] ?? DEFAULT_MANAGER_SETTINGS[key]));
+  return {
+    ...row,
+    renderIndicators: (theme) =>
+      (globalChanged ? theme.fg("accent", "●") : " ") + " " +
+      (projectChanged ? theme.fg("warning", "●") : " "),
+    help: `${row.label}\n${row.help ?? ""}`,
+  };
+}
+
+function provenanceLegend(theme: Theme): string {
+  const global = theme.fg("accent", "●");
+  const project = theme.fg("warning", "●");
+  return theme.fg("muted", "Saved: ") + `${global} Global · ${project} Current Project · ${global} ${project} Both`;
+}
+
+/** Edits the shared draft; only the outer settings screen saves or applies it. */
+async function configureFooterDisplay(ctx: ExtensionCommandContext, draft: ManagerSettings, layers: SettingsLayers): Promise<void> {
+  let selectedId: string | undefined;
+  while (true) {
+    const action = await dialogMenu(ctx, "[lab] Footer display", ([
+      {
+        id: "location",
+        label: "Location",
+        value: COST_DISPLAY_OPTIONS.find((option) => option.id === draft.costDisplay)!.label,
+        help: "Choose Pi status, a pi-footer status widget, or a pi-footer event. Integration IDs are shown in the location picker.",
+      },
+      {
+        id: "value",
+        label: "Display value",
+        value: COST_VALUE_OPTIONS.find((option) => option.id === draft.costValue)!.label,
+        help: "Show only settled subagent cost, or main session plus settled subagents. Applies to every location.",
+      },
+      {
+        id: "icon",
+        label: "Icon",
+        value: `${costIconGlyph(draft.costIcon, draft.nerdFontIcons)} ${COST_ICON_LABELS[draft.costIcon]}`,
+        help: `Choose a money-related ${draft.nerdFontIcons ? "Nerd Font" : "emoji"} icon. The family follows [lab] Nerd Font icons.`,
+      },
+      { id: "back", label: "Back", help: "Return to settings. Save and apply there to commit these changes." },
+    ] as DialogRow[]).map((row) => {
+      const key = ({ location: "costDisplay", value: "costValue", icon: "costIcon" } as Record<string, keyof ManagerSettings>)[row.id];
+      return key ? withProvenance(row, [key], layers) : row;
+    }), { selectedId, renderLegend: provenanceLegend, footer: "↑↓/Tab navigate · Enter edit · Esc back" });
+    if (!action || action === "back") return;
+    selectedId = action;
+    if (action === "location") {
+      const mode = await dialogMenu(ctx, "Footer location", [...COST_DISPLAY_OPTIONS], { selectedId: draft.costDisplay });
+      if (COST_DISPLAY_OPTIONS.some((option) => option.id === mode)) draft.costDisplay = mode as CostDisplayMode;
+    } else if (action === "value") {
+      const value = await dialogMenu(ctx, "Footer display value", [...COST_VALUE_OPTIONS], { selectedId: draft.costValue });
+      if (COST_VALUE_OPTIONS.some((option) => option.id === value)) draft.costValue = value as CostValue;
+    } else if (action === "icon") {
+      const icon = await dialogMenu(ctx, `Footer icon · ${draft.nerdFontIcons ? "Nerd Font" : "Emoji"}`, COST_ICONS.map((id) => ({
+        id,
+        label: COST_ICON_LABELS[id],
+        value: costIconGlyph(id, draft.nerdFontIcons),
+        help: `${costIconGlyph(id, draft.nerdFontIcons)} ${COST_ICON_LABELS[id]} · ${draft.nerdFontIcons ? "Requires a Nerd Font in your terminal." : "Emoji icon."}`,
+      })), { selectedId: draft.costIcon });
+      if (COST_ICONS.includes(icon as CostIcon)) draft.costIcon = icon as CostIcon;
+    }
+  }
+}
 
 const MODEL_SELECTION_OPTIONS = [
   {
@@ -173,6 +261,8 @@ export async function configureAgents(
     settings: ManagerSettings;
     agentDir: string;
     getAllTools?: ToolEditorOptions["getAllTools"];
+    /** Live pi-checklist eligibility; absent means unavailable (fail closed). */
+    checklistStatus?: () => ChecklistStatus;
     apply(): void;
   },
 ): Promise<void> {
@@ -182,6 +272,25 @@ export async function configureAgents(
   );
 }
 
+/** Always shown; "disabled" (muted, guarded) unless pi-checklist prerequisites currently hold. */
+function checklistRow(enabled: boolean, status: ChecklistStatus): DialogRow {
+  const requirements = `${CHECKLIST_REQUIREMENTS}\nWhen On and eligible, adds prompt guidance to tag which agent works on each checklist task via meta.agent; in Orchestration mode /root must use the checklist. Off by default.`;
+  if (status.eligible)
+    return {
+      id: "checklistIntegration",
+      label: "[lab] Checklist integration",
+      value: enabled ? "On" : "Off",
+      help: `Experimental: integrate with pi-checklist.\n${requirements}\nAvailable now: pi-checklist ≥3.0.0 is loaded with task meta enabled.`,
+    };
+  return {
+    id: "checklistIntegration",
+    label: "[lab] Checklist integration",
+    value: enabled ? "On · inactive (unavailable)" : "Off · unavailable",
+    valueColor: "muted",
+    help: `Experimental: integrate with pi-checklist.\nUnavailable: ${status.reason ?? "requirements not met"}.\n${requirements}\n${enabled ? "Saved On but inactive until requirements are met; Enter turns it Off." : "Cannot be turned On until requirements are met."}`,
+  };
+}
+
 async function configureAgentsDialog(
   ctx: ExtensionCommandContext,
   options: {
@@ -189,21 +298,38 @@ async function configureAgentsDialog(
     settings: ManagerSettings;
     agentDir: string;
     getAllTools?: ToolEditorOptions["getAllTools"];
+    /** Live pi-checklist eligibility; absent means unavailable (fail closed). */
+    checklistStatus?: () => ChecklistStatus;
     apply(): void;
   },
 ): Promise<void> {
-  let draft = { ...options.settings };
-  let scope = loadManagerSaveScope({
+  const checklistStatus = (): ChecklistStatus => {
+    try {
+      return options.checklistStatus?.() ?? { eligible: false, reason: "pi-checklist status is unavailable" };
+    } catch (error) {
+      return { eligible: false, reason: `could not verify pi-checklist: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  };
+  const readLayers = () => loadManagerSettingsLayers({
+    cwd: ctx.cwd,
     agentDir: options.agentDir,
     includeProject: ctx.isProjectTrusted(),
   });
+  let layers = readLayers();
+  const reportDiagnostics = () => {
+    for (const diagnostic of layers.diagnostics) ctx.ui.notify(diagnostic, "warning");
+  };
+  reportDiagnostics();
+  let baseline = { ...layers.settings };
+  let draft = { ...baseline };
+  let scope = layers.scope;
   let selectedId: string | undefined;
   while (true) {
-    const dirty = JSON.stringify(draft) !== JSON.stringify(options.settings);
+    const dirty = JSON.stringify(draft) !== JSON.stringify(baseline);
     const action = await dialogMenu(
       ctx,
       `Agents settings${dirty ? " · unsaved" : ""}`,
-      [
+      ([
         {
           id: "subagentMode",
           label: "Subagent Mode",
@@ -240,25 +366,32 @@ async function configureAgentsDialog(
         },
         {
           id: "costDisplay",
-          label: "[labs] Cost display",
+          label: "[lab] Footer display",
           value: COST_DISPLAY_OPTIONS.find((mode) => mode.id === draft.costDisplay)!.label,
-          help: "Choose pi-footer event, pi-footer status key (default), or Pi status only. ID: subagent_cost. pi-footer modes: settled subagent-only USD. Pi status: main session + all settled subagents; publishes on session start and as soon as a subagent starts. Save to apply immediately.",
+          help: "Configure footer location, displayed cost, and money icon in a submenu. Save and apply to update immediately.",
         },
         {
           id: "nerdFontIcons",
-          label: "[labs] Nerd Font icons",
+          label: "[lab] Nerd Font icons",
           value: draft.nerdFontIcons ? "On" : "Off",
-          help: "Experimental: display each agent type’s optional icon, preceded by its loader/state indicator.\nRequires a Nerd Font configured in your terminal; otherwise glyphs may appear as boxes.\nOff by default. Save and apply to update the widget immediately.",
+          help: "Experimental: display each agent type’s optional Nerd Font icon and unlock Nerd Font loader palettes.\nRequires a Nerd Font configured in your terminal; otherwise glyphs may appear as boxes.\nOff by default. Braille and ASCII loaders work with this Off. Save and apply to update immediately.",
         },
         {
           id: "loaderStyle",
-          label: "[labs] Loader style",
-          value: AGENT_LOADERS[draft.loaderStyle].label,
-          help: "Choose Circle, Braille or Hourglass. Preview every animation frame and settled state for all families.\nRequires [labs] Nerd Font icons On. Circle is the default.\nSave and apply to update the widget immediately.",
+          label: "[lab] Loader style",
+          value: AGENT_LOADERS[effectiveLoaderStyle(draft.loaderStyle, draft.nerdFontIcons)].label,
+          help: "Preview every animation frame and settled state.\nNerd Fonts Off: Braille (standard Unicode), ASCII, ASCII Star and ASCII Pulse. On: all palettes, including Circle and Hourglass.\nNerd-only saved styles fall back to ASCII while Nerd Fonts are off. Save and apply to update immediately.",
         },
         {
+          id: "subagentExtensions",
+          label: "[lab] Enable subagent extensions",
+          value: draft.subagentExtensions ? "On" : "Off",
+          help: "Experimental: reload configured user/trusted-project extension hooks in separate subagent sessions (not CLI-only or inline extensions). Bugs and unintended consequences may occur if hooks assume main-session state.\nRead limitations: https://github.com/championswimmer/pi-subagent-manager/blob/main/docs/subagent-extension-limitations.md\nOff by default. Save and apply affects newly opened sessions, not already-open agents.",
+        },
+        checklistRow(draft.checklistIntegration, checklistStatus()),
+        {
           id: "finalRecap",
-          label: "[labs] Final Recap",
+          label: "[lab] Final Recap",
           value: draft.finalRecap ? "On" : "Off",
           help: "Experimental: when detached agents finish or fail and the main agent is idle, automatically ask the main agent to summarize their results.\nEnabling this may cause extra model turns and uses more tokens and context.\nOff by default. Subagent Mode Off suppresses automatic summaries.",
         },
@@ -266,7 +399,7 @@ async function configureAgentsDialog(
           id: "scope",
           label: "Save scope",
           value: scope === "user" ? "Global" : "Current Project",
-          help: "Global: save all values shown as your defaults for every project. Existing project settings still override them, including here.\nCurrent Project: save all values shown for this project only, overriding your global defaults here. Other projects are unchanged. Requires a trusted project.\nSwitching scope only changes where you save, not the values shown. Your choice is remembered across projects and restarts, even if you cancel.",
+          help: "Global: save overrides of built-in defaults for all projects.\nCurrent Project: save overrides of global settings for this trusted project.\nSwitching requires confirmation: enabling Project creates its settings file; switching to Global deletes it and discards unsaved edits. Confirmed scope changes happen immediately, even if you later cancel.",
         },
         {
           id: "types",
@@ -277,24 +410,30 @@ async function configureAgentsDialog(
         {
           id: "defaults",
           label: "Restore defaults",
-          help: "Replace all values shown with built-in defaults.\nNothing is saved until you choose Save and apply.",
+          help: "Pick Global or Project, then delete that scope's settings.json so its defaults apply again.\nThe file is removed, not rewritten; unsaved edits are discarded. This cannot be undone.",
         },
         {
           id: "save",
           label: "Save and apply",
           value: dirty ? "(changes)" : undefined,
           valueColor: dirty ? "warning" as const : undefined,
-          help: "Save all values to the selected scope and reload settings now.\nProject overrides still take precedence.\nRunning agents and retained sessions are kept.",
+          help: "Save only overrides to the selected scope and reload settings now.\nUnchanged values inherit from the lower layer.\nRunning agents and retained sessions are kept.",
         },
         {
           id: "cancel",
           label: "Cancel",
           help: "Close without saving manager settings.",
         },
-      ],
+      ] as DialogRow[]).map((row) => {
+        const keys = row.id === "costDisplay"
+          ? ["costDisplay", "costValue", "costIcon"] as (keyof ManagerSettings)[]
+          : row.id in DEFAULT_MANAGER_SETTINGS ? [row.id as keyof ManagerSettings] : [];
+        return keys.length ? withProvenance(row, keys, layers) : row;
+      }),
       {
         selectedId,
         saveId: "save",
+        renderLegend: provenanceLegend,
         footer: "↑↓/Tab navigate · Enter edit · Ctrl+S save · Esc cancel",
       },
     );
@@ -349,18 +488,26 @@ async function configureAgentsDialog(
         if (WIDGET_MODE_OPTIONS.some((option) => option.id === mode))
           draft.widgetMode = mode as WidgetMode;
       } else if (action === "costDisplay") {
-        const mode = await dialogMenu(ctx, "[labs] Cost display", [...COST_DISPLAY_OPTIONS], {
-          selectedId: draft.costDisplay,
-        });
-        if (COST_DISPLAY_OPTIONS.some((option) => option.id === mode))
-          draft.costDisplay = mode as CostDisplayMode;
+        await configureFooterDisplay(ctx, draft, layers);
       } else if (action === "nerdFontIcons") {
         draft.nerdFontIcons = !draft.nerdFontIcons;
       } else if (action === "loaderStyle") {
-        const style = await dialogMenu(ctx, "[labs] Loader style", LOADER_OPTIONS, {
-          selectedId: draft.loaderStyle,
-        });
-        if (LOADER_STYLES.includes(style as LoaderStyle)) draft.loaderStyle = style as LoaderStyle;
+        const styles = availableLoaderStyles(draft.nerdFontIcons);
+        const style = await dialogMenu(
+          ctx,
+          "[lab] Loader style",
+          LOADER_OPTIONS.filter((option) => styles.includes(option.id)),
+          { selectedId: effectiveLoaderStyle(draft.loaderStyle, draft.nerdFontIcons) },
+        );
+        if (styles.includes(style as LoaderStyle)) draft.loaderStyle = style as LoaderStyle;
+      } else if (action === "subagentExtensions") {
+        draft.subagentExtensions = !draft.subagentExtensions;
+      } else if (action === "checklistIntegration") {
+        const status = checklistStatus();
+        // Turning Off is always allowed; turning On requires current eligibility.
+        if (!draft.checklistIntegration && !status.eligible)
+          ctx.ui.notify(`Checklist integration cannot be enabled: ${status.reason ?? "requirements not met"}. ${CHECKLIST_REQUIREMENTS}`, "warning");
+        else draft.checklistIntegration = !draft.checklistIntegration;
       } else if (action === "finalRecap") {
         draft.finalRecap = !draft.finalRecap;
       } else if (action === "scope") {
@@ -371,10 +518,65 @@ async function configureAgentsDialog(
           );
         else {
           const nextScope = scope === "user" ? "project" : "user";
-          saveManagerSaveScope(options.agentDir, nextScope);
+          const message = nextScope === "project"
+            ? "Create project file now; outer Cancel cannot undo.\nThis will create this project's settings.json. Further changes will be saved there. Unsaved edits are kept until Save and apply."
+            : "Delete project file now. Discard edits. No undo.\nUnsaved edits will be discarded. Outer Cancel cannot undo. We reload global settings; further changes are saved globally.";
+          const confirmation = await dialogMenu(ctx,
+            nextScope === "project" ? "Enable project settings?" : "Clear project settings and use Global?",
+            [
+              { id: "confirm", label: "Confirm", help: message },
+              { id: "cancel", label: "Cancel", help: message + "\nCancel leaves files, scope and unsaved edits unchanged." },
+            ],
+            { selectedId: "cancel", footer: "↑↓/Tab choose · Enter select · Esc cancel" },
+          );
+          if (confirmation !== "confirm") continue;
+          setManagerProjectSettings({
+            cwd: ctx.cwd,
+            agentDir: options.agentDir,
+            includeProject: ctx.isProjectTrusted(),
+            enabled: nextScope === "project",
+            expectedLayers: layers,
+          });
+          layers = readLayers();
+          reportDiagnostics();
           scope = nextScope;
+          if (scope === "user") {
+            baseline = { ...layers.settings };
+            draft = { ...baseline };
+            options.apply();
+          }
         }
-      } else if (action === "defaults") draft = { ...DEFAULT_MANAGER_SETTINGS };
+      } else if (action === "defaults") {
+        const target = { cwd: ctx.cwd, agentDir: options.agentDir, includeProject: ctx.isProjectTrusted() };
+        const globalPath = managerSettingsPath(target, "user");
+        const projectPath = target.includeProject ? managerSettingsPath(target, "project") : undefined;
+        const explain = (path: string) =>
+          `Deletes this file now (nothing is written):\n${path}\nIf it does not exist, nothing happens. Unsaved edits are discarded. No undo.`;
+        const rows: DialogRow[] = [
+          { id: "user", label: "Global", value: "Restore global defaults", help: explain(globalPath) },
+          ...(projectPath
+            ? [{ id: "project", label: "Project", value: "Restore project defaults", help: explain(projectPath) }]
+            : []),
+          { id: "cancel", label: "Cancel", help: "Delete nothing." },
+        ];
+        const choice = await dialogMenu(ctx, "Restore defaults: delete which settings file?", rows, {
+          selectedId: "cancel",
+          footer: "↑↓/Tab choose · Enter delete file · Esc cancel",
+        });
+        if (choice === "user" || choice === "project") {
+          const { filePath, deleted } = deleteManagerSettings({ ...target, scope: choice });
+          layers = readLayers();
+          reportDiagnostics();
+          baseline = { ...layers.settings };
+          draft = { ...baseline };
+          scope = layers.scope;
+          options.apply();
+          ctx.ui.notify(
+            deleted ? `Deleted ${filePath}. Defaults restored.` : `No settings file at ${filePath}; nothing to delete.`,
+            "info",
+          );
+        }
+      }
       else if (action === "types") {
         await editAgentTypes(ctx, options.store, draft.nerdFontIcons, {
           getAllTools: options.getAllTools ?? (() => []),
@@ -382,16 +584,22 @@ async function configureAgentsDialog(
         });
         options.store.reload();
       } else if (action === "save") {
-        const file = saveManagerSettings({
+        if (draft.checklistIntegration && !baseline.checklistIntegration) {
+          const status = checklistStatus();
+          if (!status.eligible)
+            throw new Error(`Checklist integration cannot be enabled: ${status.reason ?? "requirements not met"}. Turn it Off or satisfy: ${CHECKLIST_REQUIREMENTS}`);
+        }
+        const file = saveManagerOverrides({
           cwd: ctx.cwd,
           agentDir: options.agentDir,
           includeProject: ctx.isProjectTrusted(),
           scope,
           settings: draft,
+          expectedLayers: layers,
         });
         options.apply();
         ctx.ui.notify(
-          `Saved ${file}. Settings reloaded; project overrides take precedence.`,
+          `Saved ${file}. Settings reloaded; unchanged values inherit from the lower layer.`,
           "info",
         );
         return;

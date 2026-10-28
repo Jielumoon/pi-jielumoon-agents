@@ -141,17 +141,19 @@ export class ThreadManager {
   }
 
   /** Revalidate an optional confirmed snapshot before forgetting sessions. */
-  reap(only?: readonly string[]): string[] {
+  async reap(only?: readonly string[]): Promise<string[]> {
     const reaped: string[] = [];
+    const shutdowns: Promise<void>[] = [];
     for (const path of this.reapCandidates(only)) {
       const record = this.records.get(path)!;
       this.clearTimeout(record);
       record.detachTranscript?.();
       record.transcriptListeners?.clear();
-      record.driver?.dispose();
       this.records.delete(record.view.path);
       reaped.push(record.view.path);
+      shutdowns.push(Promise.resolve().then(() => record.driver?.dispose()));
     }
+    await Promise.all(shutdowns);
     return reaped;
   }
 
@@ -169,7 +171,7 @@ export class ThreadManager {
       output: (path) => this.output(path, caller),
       transcript: (path) => this.transcript(caller, path),
       observeTranscript: (path, listener) => this.observeTranscript(caller, path, listener),
-      spawn: (args, signal) => this.spawn(caller, args, signal),
+      spawn: (args, signal) => this.spawn(caller, args, signal, origin),
       steer: (path, message, timeoutMs, mode) =>
         this.steer(caller, path, message, timeoutMs, mode, origin),
       wait: (path, timeoutMs, signal) => this.wait(caller, path, timeoutMs, signal),
@@ -303,6 +305,7 @@ export class ThreadManager {
     caller: string,
     args: { path: string; type: string; task: string; wait?: boolean; timeoutMs?: number },
     signal?: AbortSignal,
+    origin: ThreadOrigin = "model",
   ): Promise<ThreadView> {
     this.assertLive();
     if (args.timeoutMs !== undefined) assertSpawnTimeout(args.timeoutMs);
@@ -374,7 +377,7 @@ export class ThreadManager {
     this.records.set(path, record);
     if (record.contextPending) this.prepareInheritedContext(record);
     record.async = args.wait === false;
-    this.start(record, args.task, "model");
+    this.start(record, args.task, origin);
     if (args.timeoutMs !== undefined) this.armTimeout(record, args.timeoutMs);
     return args.wait === false ? this.view(record) : this.wait(caller, path, undefined, signal);
   }
@@ -678,10 +681,11 @@ export class ThreadManager {
     const driver = await this.ensureDriver(this.record(path), true);
     await driver.sendUpdate(content);
   }
-  async shutdown(): Promise<void> {
+  async shutdown(): Promise<string[]> {
     this.disposed = true;
     this.epoch++;
     const records = [...this.records.values()];
+    const errors: string[] = [];
     for (const record of records) {
       record.takeover = undefined;
       record.detachTranscript?.();
@@ -697,9 +701,14 @@ export class ThreadManager {
         await record.driver?.abort();
         await record.initializing?.catch(() => {});
         await record.run;
-        record.driver?.dispose();
+        try {
+          await record.driver?.dispose();
+        } catch (error) {
+          errors.push(`关闭 ${record.view.path} 失败：${error instanceof Error ? error.message : String(error)}`);
+        }
       }),
     );
+    return errors;
   }
 
   private start(record: Record, message: string, origin: ThreadOrigin): void {
@@ -840,7 +849,7 @@ export class ThreadManager {
         .then(async (driver) => {
           if (this.disposed || signal.aborted) {
             await driver.abort();
-            driver.dispose();
+            await driver.dispose();
             throw new Error("Driver startup cancelled");
           }
           record.driver = driver;

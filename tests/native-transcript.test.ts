@@ -296,10 +296,11 @@ test("流式每帧只重建流式那一条和变化的工具，历史规模不�
 
 test("紧凑模式把工具压成一行标题：状态图标、参数摘要与耗时，失败红色", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
-  const spinner = AGENT_LOADERS.braille.frames[0]!;
+  const spinner = AGENT_LOADERS.ascii.frames[0]!;
   const calls: Array<[string, string]> = [];
   const theme = { fg: (token: ThemeColor, text: string) => { calls.push([token, text]); return text; } };
   const view = new NativeTranscript({ requestRender() {} } as TUI, process.cwd(), theme);
+  t.after(() => view.dispose());
   view.update(snapshot({
     messages: [
       { role: "assistant", content: [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "src/app.ts" } }] } as unknown as AgentMessage,
@@ -338,18 +339,19 @@ test("运行中的工具标题随 loader 节奏换帧，Nerd Font 跟随所选�
     args: { command: "npm test" }, state: "running", result: { content: [{ type: "text", text: "输出" }] }, ...patch });
   const view = new NativeTranscript({ requestRender() {} } as TUI, process.cwd(), plainTheme);
   const nerd = new NativeTranscript({ requestRender() {} } as TUI, process.cwd(), plainTheme, true, "hourglass");
+  t.after(() => { view.dispose(); nerd.dispose(); });
   const mark = (target: NativeTranscript) => stripTerminalSequences(target.render(100)[0]!).trim().split(" ")[0];
   view.update(snapshot({ tools: [tool()] }), false, false);
   nerd.update(snapshot({ tools: [tool()] }), false, false);
-  const braille = AGENT_LOADERS.braille.frames;
+  const portable = AGENT_LOADERS.ascii.frames;
   const hourglass = AGENT_LOADERS.hourglass.frames;
-  assert.equal(mark(view), braille[0]);
+  assert.equal(mark(view), portable[0]);
   assert.equal(mark(nerd), hourglass[0]);
   t.mock.timers.tick(AGENT_PROGRESS_INTERVAL);
-  assert.equal(mark(view), braille[1], "同一快照不重建组件也会换帧");
+  assert.equal(mark(view), portable[1], "同一快照不重建组件也会换帧");
   assert.equal(mark(nerd), hourglass[1]);
-  t.mock.timers.tick(AGENT_PROGRESS_INTERVAL * (braille.length - 1));
-  assert.equal(mark(view), braille[0], "帧序列循环");
+  t.mock.timers.tick(AGENT_PROGRESS_INTERVAL * (portable.length - 1));
+  assert.equal(mark(view), portable[0], "帧序列循环");
   view.update(snapshot({ revision: 2, tools: [tool({ state: "completed", durationMs: 1234 })] }), false, false);
   assert.equal(stripTerminalSequences(view.render(100)[0]!).trim(), "✓ bash npm test · 1.2s");
   view.dispose();

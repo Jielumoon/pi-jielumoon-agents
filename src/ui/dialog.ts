@@ -33,6 +33,8 @@ export interface DialogRow {
   label: string;
   /** Trusted formatter receives sanitized text; generated ANSI styling is kept when clipping. */
   renderLabel?: (label: string, theme: Theme) => string;
+  /** Trusted formatter for a fixed three-cell middle column, styled at render time. */
+  renderIndicators?: (theme: Theme) => string;
   value?: string;
   valueColor?: Parameters<Theme["fg"]>[0];
   help?: string;
@@ -180,7 +182,7 @@ export function dialogEditor(
   );
 }
 
-/** Bounded, two-column menu shared by settings and agent definitions. */
+/** Bounded menu with an optional indicator column, shared by settings and agent definitions. */
 export class DialogMenu {
   private selected = 0;
   private viewport = 1;
@@ -193,6 +195,7 @@ export class DialogMenu {
     selectedId?: string,
     readonly footer = "↑↓ navigate · Enter select · Esc close",
     private saveId?: string,
+    private renderLegend?: (theme: Theme) => string,
   ) {
     const index = rows.findIndex((row) => row.id === selectedId);
     if (index >= 0) this.selected = index;
@@ -226,11 +229,16 @@ export class DialogMenu {
   render(width: number): string[] {
     const height = dialogHeight(this.host);
     const inner = Math.max(0, width - 4);
+    const legend = this.renderLegend
+      ? wrapTextWithAnsi(this.renderLegend(this.theme), Math.max(1, inner - 1))
+          .slice(0, Math.max(0, height - 8))
+          .map((line) => ` ${line}`)
+      : [];
     const help = (this.rows[this.selected]?.help ?? "")
       .split(/\r\n?|\n/)
       .flatMap((line) => wrapTextWithAnsi(dialogText(line), Math.max(1, inner - 1)))
-      .slice(0, Math.max(1, height - 7));
-    this.viewport = Math.max(1, height - 6 - help.length);
+      .slice(0, Math.max(1, height - 7 - legend.length));
+    this.viewport = Math.max(1, height - 6 - help.length - legend.length);
     const start = Math.max(
       0,
       Math.min(
@@ -238,11 +246,18 @@ export class DialogMenu {
         this.rows.length - this.viewport,
       ),
     );
-    const labelWidth = Math.min(28, Math.max(8, Math.floor(inner * 0.35)));
+    const hasIndicators = this.rows.some((row) => row.renderIndicators);
+    const indicatorWidth = 3;
+    const labelWidth = Math.min(
+      28,
+      Math.max(8, Math.floor(inner * 0.35)),
+      // Reserve prefix, separators, indicators and at least one value cell at narrow widths.
+      hasIndicators ? Math.max(0, inner - 2 - 6 - indicatorWidth - 1) : Infinity,
+    );
     const body = [
       this.theme.fg(
         "dim",
-        ` ${this.rows.length ? this.selected + 1 : 0}/${this.rows.length} · Field / Value`,
+        ` ${this.rows.length ? this.selected + 1 : 0}/${this.rows.length} · Field / ${hasIndicators ? "Saved / " : ""}Value`,
       ),
       ...this.rows.slice(start, start + this.viewport).map((row, i) => {
         const selected = start + i === this.selected;
@@ -255,15 +270,24 @@ export class DialogMenu {
           true,
         );
         const padding = " ".repeat(Math.max(0, labelWidth - visibleWidth(label)));
+        const indicators = truncateToWidth(row.renderIndicators?.(this.theme) ?? "", indicatorWidth, "", true);
+        const indicatorPadding = " ".repeat(Math.max(0, indicatorWidth - visibleWidth(indicators)));
         const value = dialogText(row.value ?? "");
         return color(`${selected ? "›" : " "} `)
           + (row.renderLabel ? label : color(label))
           + color(`${padding} │ `)
+          + (hasIndicators ? indicators + color(`${indicatorPadding} │ `) : "")
           + (row.valueColor ? this.theme.fg(row.valueColor, value) : color(value));
       }),
       "",
       ...help.map((line) => this.theme.fg("muted", ` ${line}`)),
     ];
+    if (legend.length) {
+      const budget = Math.max(0, height - 4 - legend.length);
+      body.length = Math.min(body.length, budget);
+      while (body.length < budget) body.push("");
+      body.push(...legend);
+    }
     return frameDialog(
       this.theme,
       width,
@@ -288,7 +312,7 @@ export async function dialogMenu(
   ctx: ExtensionContext,
   title: string,
   rows: DialogRow[],
-  options: { selectedId?: string; footer?: string; saveId?: string } = {},
+  options: { selectedId?: string; footer?: string; saveId?: string; renderLegend?: (theme: Theme) => string } = {},
 ): Promise<string | undefined> {
   return ctx.ui.custom(
     (host, theme, _keys, done) =>
@@ -301,6 +325,7 @@ export async function dialogMenu(
         options.selectedId,
         options.footer,
         options.saveId,
+        options.renderLegend,
       ),
     DIALOG_OPTIONS,
   );

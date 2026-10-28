@@ -5,9 +5,9 @@ import {
   createReadToolDefinition, createBashToolDefinition, createPowerShellToolDefinition,
   createEditToolDefinition, createWriteToolDefinition, createGrepToolDefinition,
   createFindToolDefinition, createLsToolDefinition, getMarkdownTheme,
-  type Theme, type ThemeColor,
+  type MessageRenderer, type Theme, type ThemeColor,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Text, stripTerminalSequences, truncateToWidth, type Component, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { Box, Container, Text, stripTerminalSequences, truncateToWidth, type Component, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import type { TranscriptSnapshot, TranscriptToolState } from "../types.ts";
 import { toolSummary } from "../tool-summary.ts";
 import type { LoaderStyle } from "../prefs/settings.ts";
@@ -24,6 +24,14 @@ const cleanText = (value: string): string =>
 
 /** 隐藏 thinking 时的一行提示，与紧凑模式配套。 */
 const HIDDEN_THINKING_LABEL = "Thinking (collapsed)";
+
+const foldCustomMessage: MessageRenderer = (message, { expanded, outputPad }, theme) => {
+  // 展开态返回 undefined，继续使用 SDK 的完整通用展示。
+  if (expanded) return undefined;
+  const box = new Box(outputPad, 1, (line) => theme.bg("customMessageBg", line));
+  box.addChild(new Text(theme.fg("customMessageLabel", theme.bold(`[${message.customType}]`)), 0, 0));
+  return box;
+};
 
 /** 与 bash 渲染器的 `Took 1.2s` 同一格式，紧凑标题与 SDK 展示保持一致。 */
 function formatDuration(ms: number): string {
@@ -319,7 +327,7 @@ export class NativeTranscript extends Container {
     } else if (record.expanded !== expanded) {
       record.expanded = expanded;
       if (record.component instanceof AssistantMessageComponent) record.component.setHideThinkingBlock(!expanded);
-      else if (record.component instanceof CompactionSummaryMessageComponent ||
+      else if (record.component instanceof CustomMessageComponent || record.component instanceof CompactionSummaryMessageComponent ||
         record.component instanceof BranchSummaryMessageComponent || record.component instanceof BashExecutionComponent)
         record.component.setExpanded(expanded);
     }
@@ -355,7 +363,11 @@ export class NativeTranscript extends Container {
     const text = typeof content === "string" ? content : Array.isArray(content)
       ? content.map((part) => part.type === "text" ? part.text : "[图片]").join("\n") : "";
     if (entry.role === "user") return new UserMessageComponent(this.clean(text), getMarkdownTheme());
-    if (entry.role === "custom") return new CustomMessageComponent(this.clean(entry), undefined, getMarkdownTheme());
+    if (entry.role === "custom") {
+      const component = new CustomMessageComponent(this.clean(entry), foldCustomMessage, getMarkdownTheme());
+      component.setExpanded(expanded);
+      return component;
+    }
     return new Text(dialogText(text), 1, 1);
   }
 

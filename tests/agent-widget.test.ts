@@ -5,6 +5,7 @@ import { Theme, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { AGENT_COLORS } from "../src/prefs/config.ts";
 import { buildStatusTree, type StatusRow } from "../src/ui/status-ui.ts";
 import { renderAgentSummary, renderAgentTree, updateWidget as updateWidgetWithStyle } from "../src/ui/ui.ts";
+import { AGENT_PROGRESS_INTERVAL } from "../src/ui/agent-loader.ts";
 import type { ThreadView } from "../src/types.ts";
 
 const updateWidget: typeof updateWidgetWithStyle = (ctx, threads, mode, icons, ended, loader) =>
@@ -104,7 +105,7 @@ test("status tree honors a sibling comparator but cycle repair stays lexical", (
     reverse,
   );
   assert.equal(cycle.find((row) => row.path === "/root/a")?.prefix, "");
-  assert.equal(cycle.find((row) => row.path === "/root/b")?.prefix, "└─ ");
+  assert.equal(cycle.find((row) => row.path === "/root/b")?.prefix, "└ ");
 });
 
 test("agent tree heading, hierarchy, declared parents, and root exclusion", () => {
@@ -135,8 +136,8 @@ test("agent tree heading, hierarchy, declared parents, and root exclusion", () =
   assert.ok(indexOf(nested, "Parent") < indexOf(nested, "Child"));
   assert.ok(indexOf(nested, "Child") < indexOf(nested, "Grand"));
   assert.ok(indexOf(nested, "Grand") < indexOf(nested, "Sibling"));
-  assert.match(lineOf(nested, "Child"), /^│  └─ /);
-  assert.match(lineOf(nested, "Grand"), /^│     └─ /);
+  assert.match(lineOf(nested, "Child"), /^│ └ /);
+  assert.match(lineOf(nested, "Grand"), /^│   └ /);
   assert.equal(nested.length, 6);
 
   const declared = renderAgentTree(
@@ -181,8 +182,8 @@ test("agent tree heading, hierarchy, declared parents, and root exclusion", () =
     theme,
   );
   assert.ok(indexOf(indie, "Indie") < indexOf(indie, "Nested"));
-  assert.match(lineOf(indie, "Nested"), /^└─ /);
-  assert.doesNotMatch(lineOf(indie, "Indie"), /^[├└]─ /);
+  assert.match(lineOf(indie, "Nested"), /^└ /);
+  assert.doesNotMatch(lineOf(indie, "Indie"), /^[├└] /);
 
   const missing = renderAgentTree(
     [
@@ -202,7 +203,7 @@ test("agent tree heading, hierarchy, declared parents, and root exclusion", () =
   );
   assert.ok(gone >= 0);
   assert.ok(indexOf(missing, "Hold") > gone);
-  assert.match(lineOf(missing, "Hold"), /└─ /);
+  assert.match(lineOf(missing, "Hold"), /└ /);
 });
 
 test("agents sort newest-started first; a branch ranks by its most recent start", () => {
@@ -509,7 +510,7 @@ test("cycle rendering stays finite and keeps both agents with their parent row",
   assert.deepEqual(threads, snapshot);
   assert.ok(lines.length <= 12);
   assert.ok(indexOf(lines, "Alpha") < indexOf(lines, "Beta"));
-  assert.match(lineOf(lines, "Beta"), /└─ |├─ /);
+  assert.match(lineOf(lines, "Beta"), /└ |├ /);
   assert.equal(renderAgentTree([], 80, theme).length, 0);
   assert.deepEqual(renderAgentTree([thread("/root", { task: "MAIN_SENTINEL" })], 80, theme), []);
 });
@@ -605,7 +606,7 @@ test("widget collapses only after the root turn ends and every real agent is idl
       updateWidget(ctx, agents, mode, false, true);
       const lines = renderLast();
       assert.equal(lines.length, 1);
-      assert.match(lines[0]!, /^0 running, 1 stopped, 1 failed, 1 paused, 1 completed/);
+      assert.match(lines[0]!, /^0 running, # 1 stopped, ! 1 failed, = 1 paused, \+ 1 completed/);
       assert.doesNotMatch(lines[0]!, /Agents|\/root|Press ←/);
     }
 
@@ -624,7 +625,8 @@ test("widget collapses only after the root turn ends and every real agent is idl
   }
 });
 
-test("minimal summary counts unique real agents with semantic colors and active-only token sums", () => {
+test("minimal summary counts unique real agents with semantic colors and active-only token sums", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
   const threads = [
     thread("/root", { inputTokens: 999_999, outputTokens: 999_999 }),
     thread("/root/a", { inputTokens: 1_100, outputTokens: 12 }),
@@ -645,14 +647,14 @@ test("minimal summary counts unique real agents with semantic colors and active-
   const line = lines[0]!;
   assert.match(
     plain(lines)[0]!,
-    /^3 running, 2 stopped, 1 failed, 1 paused, 1 completed · ← browser\s+↑1\.4k ↓39$/,
+    /^\| 3 running, # 2 stopped, ! 1 failed, = 1 paused, \+ 1 completed · ← browser\s+↑1\.4k ↓39$/,
   );
   for (const [color, text] of [
-    ["accent", "3 running"],
-    ["muted", "2 stopped"],
-    ["error", "1 failed"],
-    ["warning", "1 paused"],
-    ["success", "1 completed"],
+    ["accent", "| 3 running"],
+    ["muted", "# 2 stopped"],
+    ["error", "! 1 failed"],
+    ["warning", "= 1 paused"],
+    ["success", "+ 1 completed"],
     ["muted", "↑1.4k ↓39"],
   ] as const) {
     assert.ok(line.includes(theme.fg(color, text)), `${color}: ${text}`);
@@ -662,7 +664,8 @@ test("minimal summary counts unique real agents with semantic colors and active-
   assert.deepEqual(threads, before);
 });
 
-test("minimal summary handles empty and settled agents, metrics boundaries, and narrow widths", () => {
+test("minimal summary handles empty and settled agents, metrics boundaries, and narrow widths", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
   assert.deepEqual(renderAgentSummary([], 80, theme), []);
   assert.deepEqual(renderAgentSummary([thread("/root")], 80, theme), []);
   const settled = [
@@ -670,7 +673,7 @@ test("minimal summary handles empty and settled agents, metrics boundaries, and 
   ];
   const settledLines = plain(renderAgentSummary(settled, 80, theme));
   assert.equal(settledLines.length, 1);
-  assert.match(settledLines[0]!, /^0 running, 1 completed · ← browser\s+↑0 ↓0$/);
+  assert.match(settledLines[0]!, /^0 running, \+ 1 completed · ← browser\s+↑0 ↓0$/);
 
   const threads = [
     thread("/root/a", { inputTokens: 1_000_000, outputTokens: 1_500_000 }),
@@ -682,7 +685,7 @@ test("minimal summary handles empty and settled agents, metrics boundaries, and 
   ];
   assert.match(
     plain(renderAgentSummary(threads, 100, theme))[0]!,
-    /^3 running, 20 paused · ← browser\s+↑1m ↓1.5m$/,
+    /^\| 3 running, = 20 paused · ← browser\s+↑1m ↓1.5m$/,
   );
   const counters = theme.fg("muted", "↑1m ↓1.5m");
   for (const width of [0, 1, 2, 4, 9, 10, 20, 40, 80, 100]) {
@@ -753,6 +756,19 @@ test("updateWidget retains full default and switches minimal/full in TUI and RPC
   );
 });
 
+test("minimal line advertises Left as expand only for a session collapse of full", () => {
+  const running = [thread("/root/job", { state: "running", startedAt: Date.now() })];
+  const line = (options?: { expandHint?: boolean }) =>
+    plain(renderAgentSummary(running, 80, theme, options))[0];
+  assert.match(line()!, /← browser/);
+  assert.match(line({ expandHint: true })!, /← expand/);
+  assert.doesNotMatch(line({ expandHint: true })!, /browser/);
+  assert.doesNotMatch(
+    plain(renderAgentSummary(running, 80, theme, { showBrowserHint: false, expandHint: true }))[0]!,
+    /←/,
+  );
+});
+
 test("full widget status strip resolves the current theme at render time", () => {
   let content: unknown;
   let current = theme;
@@ -790,12 +806,11 @@ test("full widget status strip resolves the current theme at render time", () =>
   component.dispose();
 });
 
-test("minimal widget resolves live themes without allocating elapsed-time timers", (t) => {
+test("minimal widget resolves live themes and allocates only its loader animation timer", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 0 });
   let content: unknown;
   let current = theme;
-  const interval = t.mock.method(globalThis, "setInterval", () => {
-    throw new Error("minimal mode has no elapsed time to repaint");
-  });
+  const interval = t.mock.method(globalThis, "setInterval", globalThis.setInterval);
   const ctx = {
     hasUI: true,
     mode: "tui",
@@ -818,17 +833,18 @@ test("minimal widget resolves live themes without allocating elapsed-time timers
     }
   )({ requestRender() {} });
   const first = component.render(80);
-  assert.ok(first[0]!.includes(current.fg("accent", "1 running")));
+  assert.ok(first[0]!.includes(current.fg("accent", "| 1 running")));
   current = testTheme("light");
   component.invalidate();
   const second = component.render(80);
   assert.notDeepEqual(second, first);
   assert.deepEqual(plain(second), plain(first));
-  assert.ok(second[0]!.includes(current.fg("accent", "1 running")));
+  assert.ok(second[0]!.includes(current.fg("accent", "| 1 running")));
   assert.ok(second[0]!.endsWith(current.fg("muted", "↑12 ↓3")));
   assert.equal(second.length, 1);
   assert.ok(second[0]!.includes(current.fg("muted", " · ← browser")));
-  assert.equal(interval.mock.callCount(), 0);
+  assert.equal(interval.mock.callCount(), 1);
+  assert.equal(interval.mock.calls[0]!.arguments[1], AGENT_PROGRESS_INTERVAL);
   component.dispose();
 });
 

@@ -24,6 +24,7 @@ import {
   StatusDialog,
   AgentNavigationController,
 } from "../src/ui/status-ui.ts";
+import { AGENT_PROGRESS_INTERVAL } from "../src/ui/agent-loader.ts";
 import { LiveAgentView } from "../src/ui/live-agent-view.ts";
 import { createDialogDriver } from "./helpers/dialogDriver.ts";
 import type { ThreadService, ThreadView } from "../src/types.ts";
@@ -272,11 +273,11 @@ test("status tree sorts siblings, draws branch prefixes, and collapses descendan
       "/root/starting",
     ],
   );
-  assert.equal(rows.find((row) => row.path === "/root/a")?.prefix, "├─ ");
-  assert.equal(rows.at(-1)?.prefix, "└─ ");
+  assert.equal(rows.find((row) => row.path === "/root/a")?.prefix, "├ ");
+  assert.equal(rows.at(-1)?.prefix, "└ ");
   assert.match(
     rows.find((row) => row.path === "/root/running/paused-child")?.prefix ?? "",
-    /│  └─ /,
+    /│ └ /,
   );
   assert.equal(
     rows.find((row) => row.path === "/root/running/paused-child")?.thread?.state,
@@ -309,7 +310,7 @@ test("status tree shows independent roots, missing-parent placeholders, and dept
   const paths = rows.map((item) => item.path);
   assert.ok(paths.indexOf("/k") < paths.indexOf("/root"));
   assert.equal(row("/k")?.prefix, "");
-  assert.equal(row("/k/child")?.prefix, "└─ ");
+  assert.equal(row("/k/child")?.prefix, "└ ");
   for (const placeholder of ["/root/gone", "/missing", "/root/missing"]) {
     assert.equal(row(placeholder)?.thread, undefined, placeholder);
     assert.equal(row(placeholder)?.hasChildren, true, placeholder);
@@ -583,7 +584,7 @@ test("showAgentTree uses one dialog session, shows live updates, and returns to 
   const tree = launchTree(() => threads);
   try {
     const dialog = await until(() => tree.mounted[0], "tree");
-    assert.equal(clock.delay, 1000);
+    assert.equal(clock.delay, AGENT_PROGRESS_INTERVAL);
     assert.equal(clock.timers.size, 1);
     assert.match(plain(dialog.render(100)), /全部 2/);
 
@@ -1057,7 +1058,8 @@ test("host mount rejection restores scoped keybindings even without component di
   assert.equal(controller.isOpen, false);
 });
 
-test("agent tree shows the type badge and mutes inactive agents with the pi muted token", () => {
+test("agent tree shows the type badge and mutes inactive agents with the pi muted token", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
   const tagged = {
     fg: (token: string, text: string) => `<${token}>${text}</${token}>`,
     colors: theme.colors,
@@ -1074,17 +1076,17 @@ test("agent tree shows the type badge and mutes inactive agents with the pi mute
     () => {},
   );
   const out = dialog.render(100).join("\n");
-  assert.match(out, /\[coder\]<text>  \/root\/a/);
-  assert.match(out, /<muted>[^\n]*reviewer[^\n]*\/root\/b[^\n]*<\/muted>/);
+  assert.match(out, /\[\| coder\]<text>  \/root\/a/);
+  assert.match(out, /<muted># reviewer<\/muted>[^\n]*\/root\/b[^\n]*<\/muted>/);
   assert.equal(out.includes("[reviewer]"), false);
 });
-test("agent tree uses two lines for model identity and activity with metrics", () => {
+test("agent tree uses two lines for right-aligned identity metrics and full-width activity", () => {
   const threads = [
     thread("/root/a", {
       parent: "/root",
       model: "anthropic/claude-sonnet",
       thinkingLevel: "high",
-      status: "Reading src/app.ts",
+      status: "Reading src/app.ts — " + "x".repeat(55) + " DONE",
       inputTokens: 120,
       outputTokens: 45,
       costUsd: 0.0123,
@@ -1101,7 +1103,10 @@ test("agent tree uses two lines for model identity and activity with metrics", (
   assert.ok(identityIndex >= 0);
   assert.match(lines[identityIndex], /anthropic\/claude-sonnet:high/);
   assert.ok(!lines[identityIndex].includes("Reading src/app.ts"));
-  assert.match(lines[identityIndex + 1], /Reading src\/app.ts.*↑120 ↓45 \$0\.0123/);
+  assert.match(lines[identityIndex], /↑120 ↓45 \$0\.0123\s*│?$/);
+  assert.match(lines[identityIndex + 1], /Reading src\/app.ts/);
+  assert.doesNotMatch(lines[identityIndex + 1], /↑120|↓45|\$0\.0123/);
+  assert.ok(lines[identityIndex + 1].includes(threads[0]!.status!));
 });
 
 test("Ctrl+C in the tree stops every live agent once via its top-most live ancestor and is hinted", async () => {
