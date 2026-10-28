@@ -5,6 +5,7 @@ import type { LoaderStyle } from "../prefs/settings.ts";
 import { dialogHeight, dialogText, frameDialog, type DialogHost } from "./dialog.ts";
 import { labelColor, threadMark, threadState } from "./jl/renderers.ts";
 import { agentProgressIcon, agentTypeLabel } from "./ui.ts";
+import { threadActivity } from "./thread-tree.ts";
 
 const FILTERS = ["全部", "工作中", "等你处理", "已完成"] as const;
 export interface TaskCenterState {
@@ -125,7 +126,7 @@ export class AgentTaskCenter {
         agentProgressIcon(selected, this.nerdFontIcons, Date.now(), true, this.loaderStyle))}`),
       `路径 ${dialogText(selected.path)}`,
       `模型 ${dialogText(selected.model ?? "默认")} ${selected.thinkingLevel ?? ""}`,
-      `最近状态 ${dialogText(selected.error ?? selected.status ?? "暂无状态")}`,
+      `最近状态 ${dialogText(selected.error ?? threadActivity(selected, selected.status ?? "暂无状态"))}`,
       "任务提示", ...dialogText(selected.task).split("\n"),
     ]).flatMap((line) => line ? wrapTextWithAnsi(line, Math.max(1, detailWidth)) : [""]);
     const counts = [all.length, ...[1, 2, 3].map((filter) => all.filter((thread) => category(thread) === filter).length)];

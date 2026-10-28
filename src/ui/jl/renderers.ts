@@ -2,6 +2,7 @@ import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { HStack, TruncatedText, truncateToWidth, visibleWidth, VStack, type Component } from "@earendil-works/pi-tui";
 import type { ThinkingLevel, ThreadView } from "../../types.ts";
 import { dialogText as sanitizeForTerminal } from "../dialog.ts";
+import { threadActivity } from "../thread-tree.ts";
 
 /**
  * jielumoon 风格的实时子代理 widget。版式、符号和配色对齐 pi-jielumoon-subagents 的
@@ -96,9 +97,12 @@ function formatSeconds(ms: number): string {
 /** widget 尾部状态与详情：对齐原仓库 liveTaskState。详情只在运行中和失败时出现。 */
 export function liveThreadState(thread: Readonly<ThreadView>): { text: string; color: ThemeColor; detail?: string } {
   switch (thread.state) {
-    case "starting": return { text: "排队", color: "dim" };
+    case "starting": {
+      const summary = sanitizeForTerminal(threadActivity(thread, "")).trim();
+      return { text: "排队", color: "dim", ...(summary ? { detail: summary } : {}) };
+    }
     case "running": {
-      const activity = sanitizeForTerminal(thread.status ?? "").trim();
+      const activity = sanitizeForTerminal(threadActivity(thread, thread.status ?? "")).trim();
       return { text: "运行中", color: "accent", ...(activity ? { detail: activity } : {}) };
     }
     case "paused": return { text: "已暂停", color: "warning" };

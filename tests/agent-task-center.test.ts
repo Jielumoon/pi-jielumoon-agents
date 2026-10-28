@@ -57,6 +57,16 @@ test("任务中心与 widget 同名同色，六种状态保留相同图标及语
   }
 });
 
+test("生成的工作摘要同时显示在 jielumoon widget 和任务中心，暂停后不残留", () => {
+  const active = thread("/root/work", { status: "read 原始参数", summary: "正在核对扩展配置" });
+  assert.match(renderThreadWidget([active], 160).join("\n"), /正在核对扩展配置/);
+  assert.match(launch([active]).render().join("\n"), /正在核对扩展配置/);
+
+  const paused = { ...active, state: "paused" as const };
+  assert.doesNotMatch(renderThreadWidget([paused], 160).join("\n"), /正在核对扩展配置/);
+  assert.doesNotMatch(launch([paused]).render().join("\n"), /正在核对扩展配置/);
+});
+
 test("接管徽标使用 warning 色并保留实际运行或完成状态", () => {
   const tasks = [thread("/run", { takeover: true }), thread("/done", { state: "completed", takeover: true })];
   for (const width of [40, 48, 120]) {

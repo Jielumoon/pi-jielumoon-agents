@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, realpath } from "node:fs/promises";
 import {
   createAgentSession,
+  createEventBus,
   createExtensionRuntime,
   ExtensionRunner,
   ModelRegistry,
@@ -29,9 +30,13 @@ import { selectTools } from "../prefs/config.ts";
 import { TranscriptChannel } from "./transcript.ts";
 import { toolSummary } from "../tool-summary.ts";
 import { parentPath } from "./paths.ts";
-import { discoverSubagentExtensions } from "./extensions.ts";
+import { discoverSubagentExtensions, selectSubagentExtensions } from "./extensions.ts";
 import type { InheritedToolSource } from "./inherited-tools.ts";
-import type { ModelSelectionMode, ToolFilteringMode } from "../prefs/settings.ts";
+import type {
+  ModelSelectionMode,
+  SubagentExtensionSelection,
+  ToolFilteringMode,
+} from "../prefs/settings.ts";
 import {
   modelIdentity,
   getModelPreferences,
@@ -48,6 +53,14 @@ import {
   type ThreadOrigin,
   type ThreadView,
 } from "../types.ts";
+
+import {
+  DIAGNOSTIC_CHANNEL,
+  DIAGNOSTIC_PROBE_CHANNEL,
+  respondDiagnosticCapability,
+  diagnosticSink,
+  diagnosticText,
+} from "./diagnostics.ts";
 
 const BUILTINS = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
 /** Persisted before transcript messages so older-leaf restores still carry ownership. */
@@ -198,13 +211,47 @@ async function assertAcceptedSessionFile(
   }
 }
 
+const SNIPPET_KEYS = [
+  "command",
+  "path",
+  "file_path",
+  "filePath",
+  "pattern",
+  "query",
+  "url",
+  "description",
+];
+/** Short single-line argument hint for housekeeping summaries; never shown verbatim as status. */
+export function toolArgumentSnippet(args: unknown): string | undefined {
+  if (args === null || args === undefined) return undefined;
+  let text: string | undefined;
+  if (typeof args === "string") text = args;
+  else if (typeof args === "object") {
+    const record = args as Record<string, unknown>;
+    const key = SNIPPET_KEYS.find((name) => typeof record[name] === "string");
+    if (key) text = String(record[key]);
+    else {
+      try {
+        text = JSON.stringify(args);
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  const clean = text
+    ?.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return clean ? clean.slice(0, 160) : undefined;
+}
+
 /** Isolated SDK sessions; configured extension reload is experimental and opt-in. */
 export function createDriverFactory(
   getRootContext: () => ExtensionContext,
   getModelSelection: () => ModelSelectionMode = () => "pick-first-scoped",
   getToolFiltering: () => ToolFilteringMode = () => "allowed",
   getInheritedTools: () => InheritedToolSource = () => ({ tools: [], activeNames: [] }),
-  getSubagentExtensions: () => boolean = () => false,
+  getSubagentExtensions: () => SubagentExtensionSelection = () => false,
 ): DriverFactory & {
   resolveAgentSettings(type: AgentType, parentPath: string): ResolvedAgentSettings;
 } {
@@ -302,7 +349,7 @@ export function createDriverFactory(
     const ctx = getRootContext();
     // Tool policy is a startup snapshot; retained live sessions keep their selected set.
     const toolFiltering = getToolFiltering();
-    const subagentExtensions = getSubagentExtensions();
+    const extensionSelection = getSubagentExtensions();
     const rootId = ctx.sessionManager.getSessionId();
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(rootId))
       throw new Error("Unsafe root session id for subagent storage");
@@ -451,9 +498,15 @@ export function createDriverFactory(
         (options.type.tools?.allow?.includes(name) && toolFiltering === "allowed"),
     );
     const projectTrusted = ctx.isProjectTrusted?.() ?? false;
-    const extensionPaths = subagentExtensions
-      ? await discoverSubagentExtensions({ cwd: ctx.cwd, agentDir, projectTrusted })
-      : [];
+    const extensionPaths =
+      extensionSelection === false ||
+      (Array.isArray(extensionSelection) && !extensionSelection.length)
+        ? []
+        : selectSubagentExtensions(
+            await discoverSubagentExtensions({ cwd: ctx.cwd, agentDir, projectTrusted }),
+            extensionSelection,
+          );
+    const subagentExtensions = extensionPaths.length > 0;
     // Keep discovery settings OUT of this loader: reload() resolves packages with
     // auto-install enabled. An empty in-memory package/resource list ensures it
     // only loads the already-resolved files and cannot install missing packages.
@@ -464,7 +517,37 @@ export function createDriverFactory(
       parkQueue();
       return { continue: false };
     };
+    // A separate bus per driver: never share parent/other-child extension events.
+    const childEvents = createEventBus();
+    let diagnosticsClosed = false;
+    let diagnosticsInitialized = false;
+    // The startup signal belongs to one run; a stopped driver may be reused.
+    const diagnosticsUnavailable = () =>
+      diagnosticsClosed || (!diagnosticsInitialized && options.signal.aborted);
+    if (subagentExtensions)
+      childEvents.on(DIAGNOSTIC_PROBE_CHANNEL, (payload) => {
+        try {
+          if (diagnosticsUnavailable() || !payload || typeof payload !== "object") return;
+          respondDiagnosticCapability(payload);
+        } catch {
+          /* Untrusted callbacks cannot escape into EventBus's stderr handler. */
+        }
+      });
+    if (subagentExtensions)
+      childEvents.on(
+        DIAGNOSTIC_CHANNEL,
+        diagnosticSink((diagnostic) => {
+          if (diagnosticsUnavailable()) return;
+          options.onEvent({ kind: "diagnostic", diagnostic });
+          try {
+            getRootContext().ui.notify(diagnosticText(options.path, diagnostic), diagnostic.level);
+          } catch {
+            // Agent-facing delivery remains available if the UI is absent/unavailable.
+          }
+        }),
+      );
     const loader = new DefaultResourceLoader({
+      eventBus: childEvents,
       cwd: ctx.cwd,
       agentDir,
       settingsManager,
@@ -553,7 +636,13 @@ export function createDriverFactory(
       ],
     });
     options.signal.throwIfAborted();
-    await loader.reload();
+    try {
+      await loader.reload();
+    } catch (error) {
+      diagnosticsClosed = true;
+      childEvents.clear();
+      throw error;
+    }
     const loadedExtensions = loader.getExtensions();
     // Manager controls remain SDK custom tools so loaded extensions cannot replace
     // them. With reload disabled, preserve the existing SDK bridge behavior exactly.
@@ -622,6 +711,8 @@ export function createDriverFactory(
           // Best-effort cleanup must not hide the SDK's original startup failure.
         });
       }
+      diagnosticsClosed = true;
+      childEvents.clear();
       throw error;
     }
     const unsubscribeExtensionErrors = subagentExtensions
@@ -638,6 +729,8 @@ export function createDriverFactory(
     let shutdownPromise: Promise<void> | undefined;
     const disposeSession = () => {
       if (!subagentExtensions) {
+        diagnosticsClosed = true;
+        childEvents.clear();
         session.dispose();
         return;
       }
@@ -657,6 +750,8 @@ export function createDriverFactory(
         } finally {
           unsubscribeShutdownErrors();
           unsubscribeExtensionErrors();
+          diagnosticsClosed = true;
+          childEvents.clear();
           session.dispose();
         }
       })());
@@ -750,6 +845,7 @@ export function createDriverFactory(
       await disposeSession();
       throw error;
     }
+    diagnosticsInitialized = true;
     const streamFunction = session.agent.streamFunction;
     session.agent.streamFunction = async (requestModel, context, streamOptions) => {
       // SDK prompt 也有异步准备；空闲时 abort 不会取消其稍后创建的 core run。
@@ -838,8 +934,8 @@ export function createDriverFactory(
     const countedUsage = new WeakSet<object>();
     let finalOutput = "";
     let abortPromise: Promise<void> | undefined;
-    const emit = (kind: "activity" | "error", text: string) =>
-      options.onEvent({ kind, text: text.slice(0, 1000) });
+    const emit = (kind: "activity" | "error", text: string, detail?: string) =>
+      options.onEvent({ kind, text: text.slice(0, 1000), ...(detail ? { detail } : {}) });
     const assistantUsage = (message: AssistantMessage) => {
       const usage = message.usage;
       const input = usage.input + usage.cacheRead + usage.cacheWrite;
@@ -876,7 +972,7 @@ export function createDriverFactory(
     // 活动只跟随未结束的流或工具；并行、嵌套调用结束时退回仍在执行的调用。
     let assistantActivity = "";
     const activeTools = new Map<string, string>();
-    const emitActivity = () => emit("activity", [...activeTools.values()].at(-1) ?? assistantActivity);
+    const emitActivity = (detail?: string) => emit("activity", [...activeTools.values()].at(-1) ?? assistantActivity, detail);
     const unsubscribe = session.subscribe((event) => {
       transcript.accept(event);
       switch (event.type) {
@@ -912,7 +1008,7 @@ export function createDriverFactory(
           const activity = [event.toolName, toolSummary(event.toolName, event.args)].filter(Boolean).join(" ");
           if (activeTools.get(event.toolCallId) !== activity) {
             activeTools.set(event.toolCallId, activity);
-            emitActivity();
+            emitActivity(toolArgumentSnippet(event.args));
           }
           break;
         }

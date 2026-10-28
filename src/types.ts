@@ -44,7 +44,14 @@ export interface AgentType {
 export type ThreadState = "starting" | "running" | "paused" | "completed" | "failed" | "stopped";
 export type ThreadOrigin = "user" | "model";
 export type SteeringMode = "steer" | "followUp";
+export interface ChildDiagnostic {
+  level: "info" | "warning" | "error";
+  message: string;
+  source?: string;
+}
 export interface ThreadView {
+  /** Bounded explicit extension reports; live only, not transcript content. */
+  diagnostics?: ChildDiagnostic[];
   path: string;
   parent: string | null;
   owner: string;
@@ -57,6 +64,12 @@ export interface ThreadView {
   state: ThreadState;
   task: string;
   status: string;
+  /**
+   * [labs] One-line summary of current work written by the housekeeping model.
+   * Live only: never persisted, cleared when the run settles or restarts.
+   * Renderers prefer it over raw `status` while the agent is active.
+   */
+  summary?: string;
   output?: string;
   error?: string;
   createdAt: number;
@@ -80,8 +93,14 @@ export interface ThreadView {
   takeover?: boolean;
 }
 export type DriverEvent =
+  | { kind: "diagnostic"; diagnostic: ChildDiagnostic }
   | { kind: "settings"; model: string; thinkingLevel: ThinkingLevel }
-  | { kind: "activity" | "error"; text: string }
+  | {
+      kind: "activity" | "error";
+      text: string;
+      /** Short sanitized argument snippet (e.g. a command or path) used only as summary context. */
+      detail?: string;
+    }
   | {
       kind: "checkpoint";
       text: string;
@@ -213,6 +232,7 @@ export interface ThreadService {
 }
 export type DriverFactory = (options: DriverOptions) => Promise<AgentDriver>;
 export type ThreadEvent =
+  | { kind: "diagnostic"; thread: ThreadView; diagnostic: ChildDiagnostic; recipient: string }
   | { kind: "change"; thread: ThreadView }
   | { kind: "metrics"; thread: ThreadView }
   | { kind: "update"; thread: ThreadView; message: string; recipient: string }
@@ -232,12 +252,24 @@ export type ThreadEvent =
       recentOutput: string;
       origin: ThreadOrigin;
     };
+/** Recent live activity of one running agent, offered to the optional housekeeping summarizer. */
+export interface ThreadActivity {
+  path: string;
+  type: string;
+  task: string;
+  /** Identifies one start/resume run; summaries for an older run are stale. */
+  run: number;
+  /** Oldest to newest, bounded. */
+  recent: readonly string[];
+}
 export interface ManagerOptions {
   createDriver: DriverFactory;
   rootSnapshot(): AgentMessage[];
   getType(name: string): AgentType;
   toolsFor(path: string): ToolDefinition[];
   onEvent?(event: ThreadEvent): void;
+  /** Called after each live activity of an active agent. Failures are ignored. */
+  onActivity?(activity: ThreadActivity): void;
   /** Notification failures are diagnostic only; they must never interrupt a runner. */
   onEventError?(error: unknown, event: ThreadEvent): void;
   /** Maximum levels including the main conversation as L1; defaults to 3. */

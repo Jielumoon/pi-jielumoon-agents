@@ -28,7 +28,11 @@ import { createDriverFactory } from "../src/orch/runtime.ts";
 import { ThreadManager } from "../src/orch/manager.ts";
 import { renderThreadWidget } from "../src/ui/jl/renderers.ts";
 import type { AgentDriver, DriverEvent, DriverOptions, TranscriptSnapshot } from "../src/types.ts";
-import type { ModelSelectionMode, ToolFilteringMode } from "../src/prefs/settings.ts";
+import type {
+  ModelSelectionMode,
+  SubagentExtensionSelection,
+  ToolFilteringMode,
+} from "../src/prefs/settings.ts";
 import type { InheritedToolSource } from "../src/orch/inherited-tools.ts";
 import { fileURLToPath } from "node:url";
 
@@ -170,7 +174,9 @@ test("isolated real SDK driver without credentials", async (t) => {
       { model: registry.find("runtime-test", "model/with/slashes")! },
       { model: registry.find("runtime-other", "backup")! },
     ];
+    const notifications: { message: string; level: string }[] = [];
     const ctx = {
+      ui: { notify: (message: string, level: string) => notifications.push({ message, level }) },
       cwd,
       sessionManager: root,
       modelRegistry: registry,
@@ -227,7 +233,7 @@ test("isolated real SDK driver without credentials", async (t) => {
     };
     let modelSelection: ModelSelectionMode = "pick-first-scoped";
     let toolFiltering: ToolFilteringMode = "allowed";
-    let subagentExtensions = false;
+    let subagentExtensions: SubagentExtensionSelection = false;
     let inheritedTools: InheritedToolSource = { tools: [], activeNames: [] };
     const factory = createDriverFactory(
       () => ctx,
@@ -289,11 +295,18 @@ test("isolated real SDK driver without credentials", async (t) => {
         import { Type } from "@earendil-works/pi-ai";
         import { appendFile } from "node:fs/promises";
         export default function(pi) {
+          let factoryHosted = false;
+          pi.events.emit("pi-subagent-manager:diagnostic:probe", { respond: () => { factoryHosted = true; } });
           let count = 0;
           const record = (event, data = {}) => pi.appendEntry("extension-test", { event, ...data });
           pi.on("session_start", (_event, ctx) => {
             count = ctx.sessionManager.getBranch().filter(e => e.type === "custom" && e.customType === "extension-test" && e.data.event === "execute").length;
-            record("start", { sessionId: ctx.sessionManager.getSessionId(), trusted: ctx.isProjectTrusted() });
+            let hostAvailable = false;
+            pi.events.emit("pi-subagent-manager:diagnostic:probe", { respond: (capability) => { hostAvailable = capability?.protocol === 1 && typeof capability.version === "string"; } });
+            if (!hostAvailable) throw new Error("Missing diagnostic host");
+            pi.events.emit("pi-subagent-manager:diagnostic", { level: "error", source: "test-extension", message: "Classifier\\n\\u001b[31m unavailable" });
+            pi.events.emit("pi-subagent-manager:diagnostic", { level: "error", source: "test-extension", message: "Classifier\\n\\u001b[31m unavailable" });
+            record("start", { sessionId: ctx.sessionManager.getSessionId(), trusted: ctx.isProjectTrusted(), factoryHosted });
           });
           pi.on("input", (event) => {
             record("input");
@@ -392,6 +405,7 @@ test("isolated real SDK driver without credentials", async (t) => {
                       value?: number;
                       sessionId?: string;
                       trusted?: boolean;
+                      factoryHosted?: boolean;
                     };
                   }
                 ).data,
@@ -413,8 +427,41 @@ test("isolated real SDK driver without credentials", async (t) => {
           assert.doesNotMatch(requests.at(-1)!.system, /EXTENSION BEFORE START/);
           assert.doesNotMatch(JSON.stringify(requests.at(-1)!.messages), /EXTENSION CONTEXT/);
 
-          subagentExtensions = true;
-          const child = await create(extensionOptions("/root/extensions-on"));
+          subagentExtensions = [];
+          const none = await create(extensionOptions("/root/extensions-empty"));
+          await none.prompt("no selected hooks");
+          assert.deepEqual(entries(none.sessionFile!), []);
+          await none.dispose();
+          // An unselected configured factory must never execute, even at load time.
+          const unselected = path.join(extensionDir, "unselected.ts");
+          await writeFile(
+            unselected,
+            'export default function() { throw new Error("UNSELECTED FACTORY RAN"); }',
+          );
+          subagentExtensions = [extensionFile];
+          assert.equal(notifications.length, 0, "extensions off cannot report");
+          const diagnosticStart = events.length;
+          const savedError = console.error;
+          const stderr: unknown[][] = [];
+          console.error = (...args) => {
+            stderr.push(args);
+          };
+          let child: AgentDriver;
+          try {
+            child = await create(extensionOptions("/root/extensions-on"));
+          } finally {
+            console.error = savedError;
+          }
+          assert.deepEqual(stderr, [], "channel never writes to stderr");
+          const reports = events.slice(diagnosticStart).filter((e) => e.kind === "diagnostic");
+          assert.equal(reports.length, 1, "duplicate reports are suppressed");
+          assert.deepEqual(notifications, [
+            {
+              message:
+                "Diagnostic from /root/extensions-on [error; test-extension]: Classifier unavailable",
+              level: "error",
+            },
+          ]);
           issueToolCall();
           await child.prompt("run child hooks");
           assert.equal(bridgeCalls, 1, "reloaded tool replaces bridge rather than executing twice");
@@ -424,6 +471,7 @@ test("isolated real SDK driver without credentials", async (t) => {
             ["start", "input", "before", "call", "execute", "result"],
           );
           assert.equal(records[0]!.trusted, false);
+          assert.equal(records[0]!.factoryHosted, true, "channel available during factory loading");
           assert.notEqual(records[0]!.sessionId, root.getSessionId());
           const executed = records.find(({ event }) => event === "execute")!;
           assert.equal(executed.sessionId, records[0]!.sessionId);
@@ -441,6 +489,8 @@ test("isolated real SDK driver without credentials", async (t) => {
           );
 
           const other = await create(extensionOptions("/root/extensions-other"));
+          assert.equal(notifications.length, 2, "dedupe state is child-local");
+          assert.match(notifications[1]!.message, /Diagnostic from \/root\/extensions-other/);
           issueToolCall();
           await other.prompt("separate extension state");
           assert.equal(
@@ -511,6 +561,7 @@ test("isolated real SDK driver without credentials", async (t) => {
           );
           assert.equal(bridgeCalls, 2);
 
+          await rm(unselected);
           subagentExtensions = true;
           const filtered = await create(options({ path: "/root/extensions-filtered" }));
           await filtered.prompt("hooks must not add unauthorized tools");
@@ -642,6 +693,58 @@ test("isolated real SDK driver without credentials", async (t) => {
         await rm(extensionDir, { recursive: true, force: true });
       }
     });
+
+    await t.test(
+      "auto-discovered standalone and directory extensions load only when selected/trusted",
+      async () => {
+        // The enclosing test sets PI_CODING_AGENT_DIR=directory, exercising runtime
+        // getAgentDir() resolution rather than assuming the default home directory.
+        const extensionDir = path.join(directory, "extensions");
+        const projectFile = path.join(cwd, ".pi", "extensions", "standalone.ts");
+        const files = ["standalone.ts", "standalone.js", "ts-dir/index.ts", "js-dir/index.js"];
+        const hook = (marker: string) => `export default function(pi) {
+        pi.on("before_agent_start", (event) => {
+          event.systemPromptOptions.appendSystemPrompt += "\\n" + ${JSON.stringify(marker)};
+        });
+      }`;
+        try {
+          for (const [index, file] of files.entries()) {
+            const target = path.join(extensionDir, file);
+            await mkdir(path.dirname(target), { recursive: true });
+            await writeFile(target, hook(`AUTO EXTENSION ${index}`));
+          }
+          await writeFile(
+            path.join(extensionDir, "unselected.ts"),
+            'throw new Error("UNSELECTED AUTO FILE LOADED")',
+          );
+          await symlink(
+            fileURLToPath(new URL("../src/index.ts", import.meta.url)),
+            path.join(extensionDir, "manager.ts"),
+          );
+          await writeFile(projectFile, hook("AUTO PROJECT EXTENSION"));
+          // Select every supported entry-point form, without an extensions setting.
+          subagentExtensions = [...files.map((file) => path.join(extensionDir, file)), projectFile];
+          const untrusted = await create(options({ path: "/root/auto-untrusted" }));
+          await untrusted.prompt("load auto-discovered selections");
+          for (const index of files.keys())
+            assert.match(requests.at(-1)!.system, new RegExp(`AUTO EXTENSION ${index}`));
+          assert.doesNotMatch(requests.at(-1)!.system, /AUTO PROJECT EXTENSION/);
+          await untrusted.dispose();
+          ctx.isProjectTrusted = () => true;
+          subagentExtensions = [projectFile];
+          const trusted = await create(options({ path: "/root/auto-trusted" }));
+          await trusted.prompt("load only the selected project file");
+          assert.match(requests.at(-1)!.system, /AUTO PROJECT EXTENSION/);
+          assert.doesNotMatch(requests.at(-1)!.system, /AUTO EXTENSION/);
+          await trusted.dispose();
+        } finally {
+          ctx.isProjectTrusted = () => false;
+          subagentExtensions = false;
+          await rm(extensionDir, { recursive: true, force: true });
+          await rm(projectFile, { force: true });
+        }
+      },
+    );
 
     await t.test(
       "discovery resolves the same model and effective thinking as new drivers",
@@ -792,17 +895,22 @@ test("isolated real SDK driver without credentials", async (t) => {
       const accept = subscribe.mock.calls.at(-1)!.arguments[0];
       subscribe.mock.restore();
       const latest = () => activity.filter((event) => event.kind === "activity" || event.kind === "error").at(-1);
-      const expect = (text: string) => assert.deepEqual(latest(), { kind: "activity", text });
+      const expect = (text: string, detail?: string) => {
+        const event = latest();
+        assert.ok(event?.kind === "activity");
+        assert.equal(event.text, text);
+        if (detail !== undefined) assert.equal(event.detail, detail);
+      };
       const result = { content: [{ type: "text" as const, text: "工具输出不作活动文案" }], details: undefined };
       const finish = (toolCallId: string, toolName: string, isError = false) =>
         accept({ type: "tool_execution_end", toolCallId, toolName, result, isError });
 
       accept({ type: "tool_execution_start", toolCallId: "shell", toolName: "bash", args: { command: "npm\n  test" } });
-      expect("bash npm test");
+  expect("bash npm test", "npm test");
       accept({ type: "tool_execution_update", toolCallId: "shell", toolName: "bash", args: { command: "npm test" }, partialResult: result });
-      expect("bash npm test");
+  expect("bash npm test", "npm test");
       accept({ type: "tool_execution_start", toolCallId: "read", toolName: "read", args: { path: "src/index.ts" } });
-      expect("read src/index.ts");
+  expect("read src/index.ts", "src/index.ts");
       finish("shell", "bash");
       expect("read src/index.ts");
       finish("read", "read", true);
@@ -1575,6 +1683,7 @@ test("isolated real SDK driver without credentials", async (t) => {
             event.kind === "settings" ||
             event.kind === "usage" ||
             event.kind === "checkpoint" ||
+            event.kind === "diagnostic" ||
             event.text.length <= 1000,
         ),
       );

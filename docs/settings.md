@@ -24,6 +24,8 @@ All keys are optional. Defaults:
   "finalRecap": false,
   "subagentExtensions": false,
   "checklistIntegration": false,
+  "housekeepingEnabled": false,
+  "housekeepingModel": "",
   "modelSelection": "pick-first-scoped",
   "toolFiltering": "allowed",
   "maxLevels": 3,
@@ -103,17 +105,29 @@ Both status modes use the same public Pi status API: third-party footers may als
 
 **Icon** (`costIcon`) offers `money` (default), `coins`, or `wallet`. With **[labs] Nerd Font icons** off, these appear as 💵, 🪙, or 👛. With it on, the picker and output use corresponding Nerd Font glyphs instead. The semantic choice survives toggling font mode.
 
+**Cost accounting.** Agent rows show estimated USD cost, including cache reads and writes, when the provider reports it. Running costs stay in those rows until the agent completes, pauses, stops, or fails; then only newly incurred costs are added to the total. Resuming, reloading, navigating branches, or reaping agents does not lose those totals, and nested agents' costs are counted once. These totals do not change Pi's native session statistics.
+
 See [Subagent dollar totals in pi-footer](pi-footer.md) for step-by-step setup and copy-paste widget configuration, status-key, and event snippets.
 
-## [labs] Enable subagent extensions (`subagentExtensions`)
+## [labs] Subagent extensions (`subagentExtensions`)
 
-Experimental on/off toggle, **off by default**. Enable **[labs] Enable subagent extensions** in `/agents settings` and save, or set `"subagentExtensions": true`.
+Experimental per-extension chooser, **none enabled by default**. Open **[lab] Subagent extensions** in `/agents settings`. Use ↑/↓ or Tab to navigate, Space/Enter to toggle each extension, and Esc/Back to return. Then **Save and apply** (Ctrl+S) in the outer settings dialog; outer Cancel discards edits. Full paths appear in row help so identically named extensions can be distinguished.
 
-When a subagent session opens, it reloads enabled extension files from user configuration and, only when the main project is trusted, project configuration. Pi package resource filters and disabled-extension settings are respected; missing packages are skipped, never installed. This manager is excluded to avoid starting a second subagent manager inside each child. Each factory receives a child-local runtime and its hooks run against that child's session. Reloaded extension tools take precedence over inherited main-session bridges, including tools registered on `session_start`; tool filtering still applies. Other inherited tools keep their existing bridges.
+`subagentExtensions` accepts an array of canonical absolute extension file paths, for example `"subagentExtensions": ["/home/me/.pi/agent/extensions/example.ts"]`. The selected set is persisted in the existing Global/Current Project settings layer. Legacy `true` still means all discoverable extensions and `false` means none; opening and closing the chooser converts that value to an explicit draft selection, persisted only on Save and apply. Newly discovered extensions are not automatically enabled after an explicit selection is saved. Saved paths that are no longer discoverable are shown as **Unavailable**, can be toggled off, and never load.
 
-**This is configured-file discovery, not exact main-session inheritance. Bugs and unintended consequences are possible.** Read [subagent extension limitations](subagent-extension-limitations.md) before enabling it: the guide covers excluded extensions, configuration drift, `input` hook bypasses, shared side effects, non-interactive UI, and main-session tool bridges.
+The chooser includes **auto-discovered files**, not just paths listed in `settings.json` or packages:
 
-Save and apply affects newly opened sessions, including retained sessions reopened after reload. Already-open agents keep their extension runtime until disposed. The main agent's extensions and tool set are not changed. Leave this off unless your extensions are safe to run across separate sessions.
+- `<agentDir>/extensions/*.ts` and `*.js` (normally `~/.pi/agent/extensions/foo.ts`). The existing Pi `getAgentDir()` resolution honors `PI_CODING_AGENT_DIR`; no home-directory path is hard-coded.
+- Immediate subdirectories with `index.ts` or `index.js` entry points (`index.ts` takes precedence), or Pi package-manifest extension entries. This is not an unrestricted recursive scan.
+- The same auto-discovery under `<cwd>/.pi/extensions`, **only for trusted projects**.
+
+Discovery uses Pi's own resource resolver, keeping its ignore rules, directory/manifest entry-point precedence and disabled-extension patterns. Standalone files need no package manifest or explicit settings entry. This manager is always excluded, including symlinks to it.
+
+When a subagent session opens, it reloads only selected, currently enabled extension files from user auto-discovery/configuration and, only when the main project is trusted, project auto-discovery/configuration. Pi package resource filters and disabled-extension settings are respected; missing packages are skipped, never installed. This manager is excluded to avoid starting a second subagent manager inside each child. Each factory receives a child-local runtime and its hooks run against that child's session. Reloaded extension tools take precedence over inherited main-session bridges, including tools registered on `session_start`; tool filtering still applies. Other inherited tools keep their existing bridges.
+
+**This is filesystem/configuration discovery, not exact main-session inheritance. Bugs and unintended consequences are possible.** Read [subagent extension limitations](subagent-extension-limitations.md) before enabling it: the guide covers excluded extensions, configuration drift, `input` hook bypasses, shared side effects, non-interactive UI, and main-session tool bridges.
+
+Save and apply affects newly opened sessions, including retained sessions reopened after reload. Already-open agents keep their extension runtime until disposed. The main agent's extensions and tool set are not changed. Leave all extensions unselected unless your extensions are safe to run across separate sessions.
 
 ## [labs] Checklist integration (`checklistIntegration`)
 
@@ -139,6 +153,32 @@ With Final Recap on, async completion events no longer wake the main agent one b
 The scheduler retains pending notifications while the main agent is busy (including compaction), then retries once it is idle. A single turn reservation prevents duplicate wakes. Session switches and shutdown cancel scheduled delivery; completed batch IDs are persisted to avoid replaying consumed results. See the [asynchronous lifecycle flow and timing diagrams](async-lifecycle.md) for sibling completion, nested agents, timeout coalescing, and follow-up work.
 
 **Enabling Final Recap may cause extra model turns and uses more tokens and context.** Leave it off if you prefer to inspect results manually in `/agents tree` or request a summary yourself.
+
+## [labs] Housekeeping model (`housekeepingEnabled`, `housekeepingModel`)
+
+Experimental, **off by default**. A small model of your choice writes a **one-line summary of what each running agent is doing right now**, shown in the fullscreen tree (`/agents tree`) in place of the raw tool-call line (for example `Running the auth unit tests` instead of `Tool: bash`) and in the full status widget in place of the task.
+
+Open **[labs] Housekeeping model** in `/agents settings` and set two things, then save with **Ctrl+S**:
+
+| Key | Meaning |
+| --- | --- |
+| `housekeepingEnabled` | The opt-in toggle (`false` by default). |
+| `housekeepingModel` | `provider/model-id` of the housekeeping model, or `""` for none. |
+
+Pick the model in the dialog's searchable picker. It lists **scoped models first** (the main session's `/scoped-models`), then **every other available model** (any model with working credentials). A small, fast, inexpensive model is usually enough. Turning **Summaries** Off keeps the chosen model for later; **No model** clears it. Both keys follow the normal Global / Current Project layering, and the dots show where each is saved.
+
+**What it does**
+
+- After an agent's tool or text activity, the agent's task and its last few activity lines (tool names, a short single-line argument snippet such as a command or path, and assistant text) are sent to the housekeeping model, which replies with a single line of at most 80 characters.
+- A nonblank summary is shown only while the agent is **starting or running**. Without one, or after completion, failure, pause or stop, the tree shows the original status (or task if empty) and the full status widget shows the task as before. The minimal count-only widget and live agent view are unchanged. The original status stays available on the thread (`agent_status` returns both `status` and `summary`).
+- An explicit `agent_update` progress message or pause reason replaces the summary until fresh activity arrives.
+- Summaries are display-only and live-only: they are never written to the session registry, restored after a reload, or counted in cost totals.
+
+**Never worse than off.** If the feature is disabled, no model is selected, the model is unknown, lacks credentials, or the request fails, times out or returns nothing usable, agents show exactly the status they would show without the feature. The first failure after you change settings or switch sessions produces one warning; failed calls then back off and stop for that run after three consecutive failures. Subagent Mode **Off** also turns it off.
+
+**Throttling.** Each agent has at most one housekeeping call in flight and at most one every 10 seconds (activity during a call is coalesced into the next one, after a 1.5 s quiet period), with exponential backoff after failures. At most two calls run at once across all agents, each times out after 20 seconds, and a call is cancelled — and a late answer discarded — when the agent settles or restarts, the toggle or model changes, or the session changes.
+
+**Privacy and cost.** The housekeeping model sees each agent's task and recent activity text, including command and path snippets, so choose a provider you are comfortable sending that to. Calls use extra tokens at that model's price. Reported usage (including failed, cancelled, or discarded answers) is recorded in the main session as native `usage` entries, contributing to Pi's session totals and the **Total** cost display, but not the **Subagents** cost total. Extensions such as pi-stats display the actual response model as `provider/model (subagent-manager)`. These accounting entries contain no task, prompt, tool arguments, or summary text and do not enter the model's conversation context.
 
 ## Model Picking (`modelSelection`)
 
@@ -245,3 +285,12 @@ The dialog warns about invalid settings layers. Project saves are blocked until 
 invalid Global layer is fixed, rather than persisting a default-based snapshot.
 If settings layers change while the dialog is open, Save and scope transitions
 refuse the stale draft: reopen settings to load the new values before editing.
+
+### Diagnostics from selected child extensions
+
+Selected extensions can emit `pi-subagent-manager:diagnostic` on their child-local
+`pi.events` bus to send bounded info/warning/error reports to the parent UI and
+agent context, without writing stderr. Use the live
+`pi-subagent-manager:diagnostic:probe` handshake before selecting that reporting
+path. This is available only when selected extensions actually load; it does not
+intercept `console.error` or add tools. See [the protocol, limits and example](subagent-extension-limitations.md#child-extension-diagnostics).

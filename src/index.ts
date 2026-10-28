@@ -1,3 +1,8 @@
+import {
+  CAPABILITY_PROBE_CHANNEL,
+  respondDiagnosticCapability,
+  diagnosticAgentText,
+} from "./orch/diagnostics.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { buildSessionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -21,6 +26,11 @@ import {
   type AgentNavigationHandle,
 } from "./ui/agent-navigation-editor.ts";
 import { createDriverFactory, resolveReapSessionFile } from "./orch/runtime.ts";
+import {
+  createHousekeepingCompleter,
+  HousekeepingSummarizer,
+  resolveHousekeepingModel,
+} from "./orch/housekeeping.ts";
 import { createInheritedToolSource } from "./orch/inherited-tools.ts";
 import { subagentPrompt } from "./orch/prompt.ts";
 import { ChecklistMetaMirror, checklistStatus } from "./orch/checklist-integration.ts";
@@ -46,6 +56,10 @@ type RootNotification = {
 };
 
 export default function piSubagent(pi: ExtensionAPI): void {
+  let capabilityActive = true;
+  pi.events.on(CAPABILITY_PROBE_CHANNEL, (payload) => {
+    if (capabilityActive && limits.subagentMode !== "off") respondDiagnosticCapability(payload);
+  });
   let context: ExtensionContext | undefined;
   const inheritedTools = createInheritedToolSource(pi);
   let store = new ConfigStore({
@@ -73,6 +87,36 @@ export default function piSubagent(pi: ExtensionAPI): void {
     agentDir: getAgentDir(),
     includeProject: false,
   }).settings;
+  // [labs] Housekeeping: inert unless opted in, a model is chosen, and it resolves with credentials.
+  const housekeeping = new HousekeepingSummarizer({
+    isEnabled: () =>
+      limits.subagentMode !== "off" &&
+      limits.housekeepingEnabled &&
+      limits.housekeepingModel !== "" &&
+      context !== undefined &&
+      resolveHousekeepingModel(context, limits.housekeepingModel) !== undefined,
+    complete: createHousekeepingCompleter(
+      () => context,
+      () => limits.housekeepingModel,
+      refreshCostFooter,
+    ),
+    apply: (path, run, summary) => manager?.setSummary(path, run, summary) ?? false,
+    clear: (path, run) => void manager?.clearSummary(path, run),
+    onFailure: (message) =>
+      context?.ui.notify(
+        `Housekeeping summaries failed (${message}); showing normal agent status instead.`,
+        "warning",
+      ),
+  });
+  let housekeepingKey = "";
+  /** Settings changed: drop in-flight work and stale summaries so the new choice starts clean. */
+  const syncHousekeeping = () => {
+    const key = `${limits.subagentMode === "off"}|${limits.housekeepingEnabled}|${limits.housekeepingModel}`;
+    if (key === housekeepingKey) return;
+    housekeepingKey = key;
+    housekeeping.cancelAll();
+    manager?.clearSummaries();
+  };
   const loadLimits = (ctx: ExtensionContext) => {
     const loaded = loadManagerSettings({
       cwd: ctx.cwd,
@@ -80,11 +124,13 @@ export default function piSubagent(pi: ExtensionAPI): void {
       includeProject: ctx.isProjectTrusted(),
     });
     limits = loaded.settings;
+    syncHousekeeping();
     refreshCostFooter(ctx);
     return loaded.diagnostics;
   };
   const checklistMirror = new ChecklistMetaMirror(() => getAgentDir());
-  const currentChecklistStatus = (ctx: ExtensionContext) => checklistStatus(pi, checklistMirror, ctx);
+  const currentChecklistStatus = (ctx: ExtensionContext) =>
+    checklistStatus(pi, checklistMirror, ctx);
   let generation = 0;
   let rootTurnEnded = false;
   const hiddenWidgetThreads = new Set<string>();
@@ -348,7 +394,11 @@ export default function piSubagent(pi: ExtensionAPI): void {
     // compacting, which does not necessarily produce an agent_settled event.
     if (
       !wakeRequested &&
-      !(limits.finalRecap && (manager?.outstandingAsync() ?? 0) === 0 && pendingSummaries(ctx).length > 0) &&
+      !(
+        limits.finalRecap &&
+        (manager?.outstandingAsync() ?? 0) === 0 &&
+        pendingSummaries(ctx).length > 0
+      ) &&
       !pendingRootNotifications(ctx).some((notification) => notification.trigger === true)
     )
       return;
@@ -441,17 +491,19 @@ export default function piSubagent(pi: ExtensionAPI): void {
     const elapsed =
       (thread.elapsedMs ?? 0) + (thread.startedAt ? Date.now() - thread.startedAt : 0);
     const message =
-      event.kind === "update"
-        ? `Progress from ${thread.path}: ${event.message}`
-        : event.kind === "timeout"
-          ? `Agent ${thread.path} hit its ${fmtMs(event.timeoutMs)} spawn timeout and is STILL RUNNING (not stopped). ` +
-            `State: ${thread.state}; status: ${thread.status}; elapsed: ${fmtMs(elapsed)}; ` +
-            `tokens: ${thread.inputTokens ?? 0} in / ${thread.outputTokens ?? 0} out.\n` +
-            `Recent output:\n${event.recentOutput || "(none yet)"}\n` +
-            "Decide: agent_steer with timeoutMs only (no message) to be notified again later without disturbing it, agent_wait for it, agent_steer to redirect, agent_stop to cancel, or let it continue."
-          : thread.state === "completed"
-            ? `Agent ${thread.path} completed. Final answer:\n${thread.output?.slice(0, 16000) ?? "(no text)"}${(thread.output?.length ?? 0) > 16000 ? "\n[Output truncated; use agent_output for more.]" : ""}`
-            : `Agent ${thread.path} is ${thread.state}: ${thread.status}. ${thread.state === "paused" ? "No answer handback; send input to resume the same session." : "Session retained for further input."}`;
+      event.kind === "diagnostic"
+        ? diagnosticAgentText(thread.path, event.diagnostic)
+        : event.kind === "update"
+          ? `Progress from ${thread.path}: ${event.message}`
+          : event.kind === "timeout"
+            ? `Agent ${thread.path} hit its ${fmtMs(event.timeoutMs)} spawn timeout and is STILL RUNNING (not stopped). ` +
+              `State: ${thread.state}; status: ${thread.status}; elapsed: ${fmtMs(elapsed)}; ` +
+              `tokens: ${thread.inputTokens ?? 0} in / ${thread.outputTokens ?? 0} out.\n` +
+              `Recent output:\n${event.recentOutput || "(none yet)"}\n` +
+              "Decide: agent_steer with timeoutMs only (no message) to be notified again later without disturbing it, agent_wait for it, agent_steer to redirect, agent_stop to cancel, or let it continue."
+            : thread.state === "completed"
+              ? `Agent ${thread.path} completed. Final answer:\n${thread.output?.slice(0, 16000) ?? "(no text)"}${(thread.output?.length ?? 0) > 16000 ? "\n[Output truncated; use agent_output for more.]" : ""}`
+              : `Agent ${thread.path} is ${thread.state}: ${thread.status}. ${thread.state === "paused" ? "No answer handback; send input to resume the same session." : "Session retained for further input."}`;
     try {
       if (event.recipient === "/root") {
         const silent =
@@ -579,7 +631,9 @@ export default function piSubagent(pi: ExtensionAPI): void {
     // Re-verify on every turn: the Labs opt-in AND live checklist eligibility must both hold.
     const prompt = subagentPrompt(
       limits,
-      limits.checklistIntegration && limits.subagentMode !== "off" && currentChecklistStatus(ctx).eligible,
+      limits.checklistIntegration &&
+        limits.subagentMode !== "off" &&
+        currentChecklistStatus(ctx).eligible,
     );
     if (!prompt) return;
     if (limits.subagentMode === "opportunistic" && "prompt" in event && event.prompt.startsWith(IMPORT_REQUEST_PREFIX)) {
@@ -600,6 +654,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
     seedHistory = true,
   ) => {
     cancelSummary();
+    housekeeping.cancelAll();
     const token = ++generation;
     closeNavigation(installEditor);
     navigation = new AgentNavigationController();
@@ -639,8 +694,18 @@ export default function piSubagent(pi: ExtensionAPI): void {
         const message = error instanceof Error ? error.message : String(error);
         context?.ui.notify(`Subagent ${event.kind} notification failed: ${message}`, "warning");
       },
+      onActivity: (activity) => {
+        if (token === generation) housekeeping.notify(activity);
+      },
       onEvent: (event) => {
         if (token !== generation) return;
+        // Settled agents and explicit progress reports (which replace the summary) cancel pending
+        // housekeeping so an older request cannot reapply stale text; fresh activity reschedules.
+        if (
+          event.kind === "update" ||
+          (event.thread.state !== "starting" && event.thread.state !== "running")
+        )
+          housekeeping.settle(event.thread.path);
         refreshWidget(requireContext());
         if (event.kind !== "metrics") persist();
         if (event.kind === "settled") rollupCost(event.thread);
@@ -681,6 +746,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
       ctx.ui.notify(diagnostics.join("\n"), "warning");
   };
   pi.on("session_start", async (event, ctx) => {
+    capabilityActive = true;
     await attachSession(ctx, true, event.reason !== "startup");
     if (limits.subagentMode !== "off") await importAgents(ctx, true);
   });
@@ -705,7 +771,9 @@ export default function piSubagent(pi: ExtensionAPI): void {
   pi.on("session_before_switch", stopWorkingThreads);
   pi.on("session_before_fork", stopWorkingThreads);
   pi.on("session_shutdown", async () => {
+    capabilityActive = false;
     cancelSummary();
+    housekeeping.cancelAll();
     generation++;
     closeNavigation(true);
     const errors = await manager?.shutdown();
@@ -812,6 +880,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
         await editAgentTypes(ctx, store, limits.nerdFontIcons, {
           getAllTools: () => pi.getAllTools(),
           toolFiltering: limits.toolFiltering,
+          resolveAgentSettings: (type) => driverFactory.resolveAgentSettings(type, "/root"),
         });
         store.reload();
       } else if (command === "reload") {
@@ -834,6 +903,7 @@ export default function piSubagent(pi: ExtensionAPI): void {
           agentDir: getAgentDir(),
           getAllTools: () => pi.getAllTools(),
           checklistStatus: () => currentChecklistStatus(ctx),
+          resolveAgentSettings: (type) => driverFactory.resolveAgentSettings(type, "/root"),
           apply: () => {
             const diagnostics = loadLimits(ctx);
             requireManager().setLimits(limits);
