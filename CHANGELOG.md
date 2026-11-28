@@ -24,6 +24,17 @@ Generated from version tags and merged GitHub pull requests. Do not edit this fi
 
 **Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.12.0...v1.13.0
 
+#### [v1.13.3](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.13.3) — Patch release (2026-11-28)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.13.3 -->
+
+##### What's Changed
+###### Merged pull requests
+* feat: show installed agents at startup by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/102
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.13.2...v1.13.3
+
 #### [v1.13.2](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.13.2) — Patch release (2026-11-27)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
