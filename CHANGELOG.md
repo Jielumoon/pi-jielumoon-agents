@@ -13,6 +13,17 @@ Generated from version tags and merged GitHub pull requests. Do not edit this fi
 
 **Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.30.0...v1.0.0
 
+### [v1.15.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.15.0) — Minor release (2026-11-29)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.15.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: add compact history for forked agents by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/106
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.14.0...v1.15.0
+
 ### [v1.14.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.14.0) — Minor release (2026-11-29)
 
 <!-- Release notes generated using configuration in .github/release.yml at v1.14.0 -->
