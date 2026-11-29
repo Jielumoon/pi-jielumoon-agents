@@ -13,6 +13,19 @@ Generated from version tags and merged GitHub pull requests. Do not edit this fi
 
 **Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.30.0...v1.0.0
 
+### [v1.14.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.14.0) — Minor release (2026-11-29)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.14.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* fix: distinguish child tasks from inherited history by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/103
+* fix: speed up braille loader animation by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/104
+* feat: add checklist plan path guidance by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/105
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.13.3...v1.14.0
+
 ### [v1.13.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.13.0) — Minor release (2026-11-24)
 
 <!-- Release notes generated using configuration in .github/release.yml at v1.13.0 -->
