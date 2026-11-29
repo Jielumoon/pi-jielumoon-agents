@@ -13,6 +13,19 @@ Generated from version tags and merged GitHub pull requests. Do not edit this fi
 
 **Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.30.0...v1.0.0
 
+### [v1.16.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.16.0) — Minor release (2026-11-29)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.16.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: always-on completion recaps, retire the finalRecap setting by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/108
+* feat: let agent_pause and agent_stop request a root wake by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/109
+* fix: harden wakeParent async lifecycle by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/110
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.15.0...v1.16.0
+
 ### [v1.15.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.15.0) — Minor release (2026-11-29)
 
 <!-- Release notes generated using configuration in .github/release.yml at v1.15.0 -->
