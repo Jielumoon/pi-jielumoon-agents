@@ -121,7 +121,10 @@ async function fixture(
     events: { emit() {}, on() { return () => {}; } },
     on: (event: string, handler: Function) => hooks.set(event, handler),
     registerTool() {},
-    registerCommand: (_name: string, definition: any) => { command = definition; },
+    registerEntryRenderer() {},
+    registerCommand: (_name: string, definition: any) => {
+      command = definition;
+    },
     appendEntry: (type: string, data: unknown) => sessionManager.appendCustomEntry(type, data),
     sendMessage() {},
   } as unknown as ExtensionAPI;

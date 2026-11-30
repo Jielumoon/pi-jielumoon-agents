@@ -12,7 +12,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 
 export const SUBAGENT_MODES = ["off", "opportunistic", "orchestration"] as const;
 export type SubagentMode = (typeof SUBAGENT_MODES)[number];
@@ -20,10 +20,10 @@ export type SubagentMode = (typeof SUBAGENT_MODES)[number];
 export const WIDGET_MODES = ["full", "minimal"] as const;
 export type WidgetMode = (typeof WIDGET_MODES)[number];
 
-export const COST_DISPLAY_MODES = ["pi-footer-event", "pi-footer-status", "pi-status"] as const;
+const COST_DISPLAY_MODES = ["pi-footer-event", "pi-footer-status", "pi-status"] as const;
 export type CostDisplayMode = (typeof COST_DISPLAY_MODES)[number];
 
-export const COST_VALUES = ["subagents", "total"] as const;
+const COST_VALUES = ["subagents", "total"] as const;
 export type CostValue = (typeof COST_VALUES)[number];
 
 export const COST_ICONS = ["money", "coins", "wallet"] as const;
@@ -53,6 +53,8 @@ export const WIDGET_STYLES = ["default", "jielumoon"] as const;
 export type WidgetStyle = (typeof WIDGET_STYLES)[number];
 
 /** Legacy booleans mean all/none; arrays pin the selected canonical file paths. */
+/** Literal settings prefix, anchored to Pi's resolved agent directory. */
+export const AGENT_DIR_EXTENSION_PREFIX = "$PI_CODING_AGENT_DIR/";
 export type SubagentExtensionSelection = boolean | string[];
 
 export function settingsValueEqual(a: unknown, b: unknown): boolean {
@@ -69,11 +71,12 @@ export interface ManagerSettings {
   costIcon: CostIcon;
   nerdFontIcons: boolean;
   loaderStyle: LoaderStyle;
-  finalRecap: boolean;
   subagentExtensions: SubagentExtensionSelection;
   checklistIntegration: boolean;
   /** [labs] One-line agent work summaries written by the housekeeping model. */
   housekeepingEnabled: boolean;
+  /** [labs] Replace inherited fork transcripts with sampled housekeeping observations. */
+  forkHistorySummaries: boolean;
   /** `provider/model-id` of the housekeeping model; empty means none selected. */
   housekeepingModel: string;
   maxLevels: number;
@@ -88,7 +91,7 @@ export const DEFAULT_MANAGER_SETTINGS: ManagerSettings = {
   maxThreads: 64,
   modelSelection: "pick-first-scoped",
   subagentMode: "opportunistic",
-  toolFiltering: "allowed",
+  toolFiltering: "all-except-blocked",
   widgetMode: "full",
   widgetStyle: "jielumoon",
   costDisplay: "pi-footer-status",
@@ -96,16 +99,16 @@ export const DEFAULT_MANAGER_SETTINGS: ManagerSettings = {
   costIcon: "money",
   nerdFontIcons: false,
   loaderStyle: "circle",
-  finalRecap: false,
   subagentExtensions: false,
   checklistIntegration: false,
   housekeepingEnabled: false,
+  forkHistorySummaries: false,
   housekeepingModel: "",
 };
 
 /** Same `provider/model-id` shape as agent model preferences. */
 const HOUSEKEEPING_MODEL = /^[^\s/]+\/[^\s]+$/;
-export const isHousekeepingModel = (value: unknown): value is string =>
+const isHousekeepingModel = (value: unknown): value is string =>
   typeof value === "string" && (value === "" || HOUSEKEEPING_MODEL.test(value));
 
 const KEYS = [
@@ -122,10 +125,10 @@ const KEYS = [
   "costIcon",
   "nerdFontIcons",
   "loaderStyle",
-  "finalRecap",
   "subagentExtensions",
   "checklistIntegration",
   "housekeepingEnabled",
+  "forkHistorySummaries",
   "housekeepingModel",
 ] as const;
 const MAX_LEVELS = 32;
@@ -159,14 +162,34 @@ function positiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
+function isExtensionSelectionPath(entry: unknown): entry is string {
+  if (typeof entry !== "string" || !entry || entry.includes("\0")) return false;
+  if (entry.startsWith(AGENT_DIR_EXTENSION_PREFIX)) {
+    const suffix = entry.slice(AGENT_DIR_EXTENSION_PREFIX.length);
+    return (
+      !suffix.includes("\\") &&
+      suffix.split("/").every((part) => part && part !== "." && part !== "..")
+    );
+  }
+  if (entry === AGENT_DIR_EXTENSION_PREFIX.slice(0, -1)) return false;
+  if (isAbsolute(entry)) return resolve(entry) === entry;
+  return (
+    normalize(entry) === entry &&
+    entry !== "." &&
+    entry !== ".." &&
+    !entry.startsWith(`..${sep}`) &&
+    !entry.endsWith(sep)
+  );
+}
+
 function requirement(key: (typeof KEYS)[number]): string {
   if (key === "subagentExtensions")
-    return "subagentExtensions must be a boolean or an array of absolute file paths";
+    return "subagentExtensions must be a boolean or an array of absolute, project-relative, or $PI_CODING_AGENT_DIR paths";
   if (
     key === "nerdFontIcons" ||
-    key === "finalRecap" ||
     key === "checklistIntegration" ||
-    key === "housekeepingEnabled"
+    key === "housekeepingEnabled" ||
+    key === "forkHistorySummaries"
   )
     return `${key} must be a boolean`;
   if (key === "housekeepingModel") return "housekeepingModel must be empty or provider/model-id";
@@ -196,7 +219,7 @@ function parseSettings(content: string): Partial<ManagerSettings> {
   }
   const record = parsed as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!isSupportedKey(key) && key !== "scopedModelFiltering")
+    if (!isSupportedKey(key) && key !== "scopedModelFiltering" && key !== "finalRecap")
       throw new Error(`Unknown settings key: ${key}`);
   }
   const layer: Partial<ManagerSettings> = {};
@@ -213,28 +236,16 @@ function parseSettings(content: string): Partial<ManagerSettings> {
     const value = record[key];
     if (
       key === "nerdFontIcons" ||
-      key === "finalRecap" ||
       key === "checklistIntegration" ||
-      key === "housekeepingEnabled"
+      key === "housekeepingEnabled" ||
+      key === "forkHistorySummaries"
     ) {
       if (typeof value !== "boolean") throw new Error(requirement(key));
       layer[key] = value;
       continue;
     }
     if (key === "subagentExtensions") {
-      if (
-        typeof value !== "boolean" &&
-        !(
-          Array.isArray(value) &&
-          value.every(
-            (entry) =>
-              typeof entry === "string" &&
-              entry.length > 0 &&
-              resolve(entry) === entry &&
-              !entry.includes("\0"),
-          )
-        )
-      )
+      if (typeof value !== "boolean" && !(Array.isArray(value) && value.every(isExtensionSelectionPath)))
         throw new Error(requirement(key));
       layer.subagentExtensions =
         typeof value === "boolean" ? value : [...new Set(value as string[])].sort();
@@ -327,19 +338,19 @@ function settingsFileExists(entry: SettingsLayer): boolean {
   return true;
 }
 
-export type ManagerSaveScope = "user" | "project";
+type ManagerSaveScope = "user" | "project";
 
 function detail(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export interface ManagerSettingsOptions {
+interface ManagerSettingsOptions {
   cwd: string;
   agentDir: string;
   includeProject: boolean;
 }
 
-export interface ManagerSettingsLayers {
+interface ManagerSettingsLayers {
   settings: ManagerSettings;
   diagnostics: string[];
   global: Partial<ManagerSettings>;

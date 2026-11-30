@@ -6,6 +6,8 @@ import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, JsonObject } from "@earendil-works/pi-ai";
 import { ModelContextSnapshot } from "../src/orch/context-snapshot.ts";
+import { ThreadManager } from "../src/orch/manager.ts";
+import type { DriverOptions } from "../src/types.ts";
 import { withOfflineHarness } from "./helpers/integrationHarness.ts";
 
 const answer = (text: string): AssistantMessage => ({
@@ -110,8 +112,48 @@ for (const nested of [false, true]) {
       assert.ok(inherited, "实际发起子线程模型请求");
       assert.equal(inherited.messagesText.includes("PROJECTED_CONTEXT"), true, "携带处理后的模型上下文");
       assert.equal(inherited.messagesText.includes("RAW_HISTORY"), false, "不能继承被隐藏的原始历史");
-      assert.ok(inherited.messagesText.length < 10000, "请求不会复活数十万字的原始历史");
+      // 系统声明含工具 schema，不属于继承历史的大小。
+      const history = JSON.parse(inherited.messagesText).filter((message: { role: string }) => message.role !== "system");
+      assert.ok(JSON.stringify(history).length < 10000, "请求不会复活数十万字的原始历史");
       assert.deepEqual(errors, []);
     });
   });
 }
+
+test("嵌套父线程即时和延迟打开时都读取投影，不回退原始历史", async () => {
+  for (const reopen of [false, true]) {
+    const created: DriverOptions[] = [];
+    const createManager = () => new ThreadManager({
+      rootSnapshot: () => [],
+      getType: () => ({ name: "worker", description: "测试", systemPrompt: "测试" }),
+      toolsFor: () => [],
+      createDriver: async (options) => {
+        created.push(options);
+        return {
+          sessionFile: `/tmp/context-${options.path.replaceAll("/", "-")}.jsonl`,
+          prompt: async () => {}, steer: async () => {}, followUp: async () => {},
+          snapshot: () => [{ role: "user", content: "RAW_HISTORY", timestamp: 1 }],
+          contextSnapshot: () => [{ role: "user", content: "PROJECTED_CONTEXT", timestamp: 1 }],
+          output: () => "结果", abort: async () => {}, dispose() {}, sendUpdate() {},
+        };
+      },
+    });
+    let manager = createManager();
+    try {
+      await manager.spawn("/root", { path: "parent", type: "worker", task: "父任务" });
+      if (reopen) {
+        const saved = manager.saved();
+        await manager.shutdown();
+        manager = createManager();
+        manager.restore(saved);
+      }
+      await manager.spawn("/root", { path: "/root/parent/nested", type: "worker", task: "嵌套任务" });
+      const child = created.find((options) => options.path === "/root/parent/nested")!;
+      assert.ok(child);
+      assert.match(JSON.stringify(child.inherited), /PROJECTED_CONTEXT/);
+      assert.doesNotMatch(JSON.stringify(child.inherited), /RAW_HISTORY/);
+    } finally {
+      await manager.shutdown();
+    }
+  }
+});

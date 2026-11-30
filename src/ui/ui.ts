@@ -37,8 +37,8 @@ import { getModelPreferences } from "../prefs/models.ts";
 import type { LoaderStyle, WidgetMode, WidgetStyle } from "../prefs/settings.ts";
 import { formatThreadStatus, isActiveThread, renderThreadWidget, threadState } from "./jl/renderers.ts";
 import { pagedSelect } from "./jl/paged-select.ts";
-import { AGENT_PROGRESS_INTERVAL, agentProgressIcon, isAgentLoaderGlyph } from "./agent-loader.ts";
-export { AGENT_PROGRESS_INTERVAL, agentProgressIcon } from "./agent-loader.ts";
+import { agentProgressIcon, isAgentLoaderGlyph, loaderInterval } from "./agent-loader.ts";
+export { AGENT_PROGRESS_INTERVAL, agentProgressIcon, loaderInterval } from "./agent-loader.ts";
 import { buildStatusTree, lastStarted, threadActivity, type StatusRow } from "./thread-tree.ts";
 import {
   THINKING_LEVELS,
@@ -99,6 +99,18 @@ export function agentTypeLabel(
   const progress =
     loaderIcon && isAgentLoaderGlyph(loaderIcon, nerdFontIcons) ? `${loaderIcon} ` : "";
   return `${progress}${role}${sanitizeText(type)}`;
+}
+
+/** Startup resource list: role colors are foregrounds rather than status pills. */
+export function agentStartupList(
+  agents: AgentType[],
+  theme: Pick<Theme, "fg">,
+  nerdFontIcons: boolean,
+): string {
+  const names = agents.map((agent) =>
+    theme.fg(agentColorToken(agent.color), agentTypeLabel(agent.name, agent.icon, nerdFontIcons)),
+  );
+  return `${theme.fg("warning", "[Agents]")}\n  ${names.length ? names.join(", ") : "(none)"}`;
 }
 
 export function agentTypeBadge(
@@ -496,7 +508,7 @@ export function updateWidget(
     (tui) => {
       let timer: ReturnType<typeof setInterval> | undefined;
       if (snapshot.some(isLive)) {
-        timer = setInterval(() => tui.requestRender(), AGENT_PROGRESS_INTERVAL);
+        timer = setInterval(() => tui.requestRender(), loaderInterval(loaderStyle, nerdFontIcons));
         timer.unref();
       }
       return {

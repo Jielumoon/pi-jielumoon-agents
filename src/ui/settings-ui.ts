@@ -1,6 +1,5 @@
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
-import { basename } from "node:path";
-import { discoverSubagentExtensions } from "../orch/extensions.ts";
+import { discoverSubagentExtensions, extensionDisplayName } from "../orch/extensions.ts";
 import type { ConfigStore } from "../prefs/config.ts";
 import {
   canOpenDialog,
@@ -214,13 +213,17 @@ async function configureSubagentExtensions(
   draft: ManagerSettings,
   agentDir: string,
 ): Promise<void> {
-  const available = await discoverSubagentExtensions({
+  const discovered = await discoverSubagentExtensions({
     cwd: ctx.cwd,
     agentDir,
     projectTrusted: ctx.isProjectTrusted(),
   });
+  const available = new Set(discovered.map(({ id }) => id));
+  const idsByPath = new Map(discovered.map(({ path, id }) => [path, id]));
   const selected = new Set(
-    draft.subagentExtensions === true ? available : draft.subagentExtensions || [],
+    draft.subagentExtensions === true
+      ? available
+      : (draft.subagentExtensions || []).map((file) => idsByPath.get(file) ?? file),
   );
   // Keep stale selections visible and removable; runtime still intersects with discovery.
   const files = [...new Set([...available, ...selected])].sort();
@@ -232,9 +235,9 @@ async function configureSubagentExtensions(
       [
         ...files.map((file) => ({
           id: file,
-          label: `${selected.has(file) ? "[x]" : "[ ]"} ${basename(file)}`,
-          value: available.includes(file) ? (selected.has(file) ? "On" : "Off") : "Unavailable",
-          help: `${file}\n${available.includes(file) ? "Reload this extension in newly opened subagent sessions." : "Not currently discoverable/trusted; will not load. Toggle Off to remove the saved selection."}\nSpace/Enter toggles. Changes are saved only with outer Save and apply.`,
+          label: `${selected.has(file) ? "[x]" : "[ ]"} ${extensionDisplayName(file)}`,
+          value: available.has(file) ? (selected.has(file) ? "On" : "Off") : "Unavailable",
+          help: `${file}\n${available.has(file) ? "Reload this extension in newly opened subagent sessions." : "Not currently discoverable/trusted; will not load. Toggle Off to remove the saved selection."}\nSpace/Enter toggles. Changes are saved only with outer Save and apply.`,
         })),
         {
           id: "back",
@@ -266,7 +269,7 @@ async function configureFooterDisplay(
   while (true) {
     const action = await dialogMenu(
       ctx,
-      "[lab] Footer display",
+      "Footer display",
       (
         [
           {
@@ -415,7 +418,7 @@ const MODEL_SELECTION_OPTIONS = [
     id: "pick-first-scoped",
     label: "Pick First (scoped)",
     value: "First available preference in the session scope",
-    help: "Pick First (scoped):\nPick the first available model in the agent's models list that is also selected in the current session's /scoped-models.\nSkip unavailable models and providers without credentials.",
+    help: "Pick First (scoped):\nPick the first available model in the agent's models list that is also selected in the current session's /scoped-models. An empty scope allows all available models.\nSkip unavailable models and providers without credentials.",
   },
   {
     id: "use-current",
@@ -426,7 +429,7 @@ const MODEL_SELECTION_OPTIONS = [
 ] as const;
 
 const MODEL_SELECTION_HELP =
-  "Pick First (available): first preference with an enabled, authenticated provider in Pi.\nPick First (scoped): same, limited to the current session's /scoped-models.\nUse Current: ignore models and use the main session's current model; keep the agent's thinking level.\nOnly the models list affects runtime picking; modelSuggestions are search hints.\nSave and apply to affect agents when their sessions start.";
+  "Pick First (available): first preference with an enabled, authenticated provider in Pi.\nPick First (scoped): same, limited to the current session's /scoped-models when non-empty.\nUse Current: ignore models and use the main session's current model; keep the agent's thinking level.\nOnly the models list affects runtime picking; modelSuggestions are search hints.\nSave and apply to affect agents when their sessions start.";
 
 export async function configureAgents(
   ctx: ExtensionCommandContext,
@@ -550,9 +553,16 @@ async function configureAgentsDialog(
         },
           {
             id: "costDisplay",
-            label: "[lab] Footer display",
+            label: "Footer display",
             value: COST_DISPLAY_OPTIONS.find((mode) => mode.id === draft.costDisplay)!.label,
             help: "Configure footer location, displayed cost, and money icon in a submenu. Save and apply to update immediately.",
+          },
+          {
+            id: "loaderStyle",
+            label: "Loader style",
+            value:
+              AGENT_LOADERS[effectiveLoaderStyle(draft.loaderStyle, draft.nerdFontIcons)].label,
+            help: "Preview every animation frame and settled state.\nNerd Fonts Off: Braille (standard Unicode), ASCII, ASCII Star and ASCII Pulse. On: all palettes, including Circle and Hourglass.\nNerd-only saved styles fall back to ASCII while Nerd Fonts are off. Save and apply to update immediately.",
           },
           {
             id: "housekeeping",
@@ -565,17 +575,16 @@ async function configureAgentsDialog(
             help: HOUSEKEEPING_HELP,
           },
           {
+            id: "forkHistorySummaries",
+            label: "[lab] Fork history summaries",
+            value: draft.forkHistorySummaries ? "On" : "Off",
+            help: "Experimental: forks inherit a bounded sequence of sampled one-line activity observations instead of the parent transcript; fresh agents are unchanged. History can have gaps, and missing history never falls back to the raw transcript.\nReuses the same housekeeping lines as subagent live labels, even if live-label display is off. Adds background housekeeping calls for the main agent. Forks only use cached lines and never wait for summarization. Requires a selected housekeeping model. Off by default.",
+          },
+          {
             id: "nerdFontIcons",
             label: "[lab] Nerd Font icons",
             value: draft.nerdFontIcons ? "On" : "Off",
             help: "Experimental: display each agent type’s optional Nerd Font icon and unlock Nerd Font loader palettes.\nRequires a Nerd Font configured in your terminal; otherwise glyphs may appear as boxes.\nOff by default. Braille and ASCII loaders work with this Off. Save and apply to update immediately.",
-          },
-          {
-            id: "loaderStyle",
-            label: "[lab] Loader style",
-            value:
-              AGENT_LOADERS[effectiveLoaderStyle(draft.loaderStyle, draft.nerdFontIcons)].label,
-            help: "Preview every animation frame and settled state.\nNerd Fonts Off: Braille (standard Unicode), ASCII, ASCII Star and ASCII Pulse. On: all palettes, including Circle and Hourglass.\nNerd-only saved styles fall back to ASCII while Nerd Fonts are off. Save and apply to update immediately.",
           },
           {
             id: "subagentExtensions",
@@ -588,12 +597,6 @@ async function configureAgentsDialog(
             help: "Experimental: reload selected user/trusted-project extension hooks, including auto-discovered .ts/.js files and subdirectory entry points, in separate subagent sessions (not CLI-only or inline extensions). Bugs and unintended consequences may occur if hooks assume main-session state.\nRead limitations: https://github.com/championswimmer/pi-subagent-manager/blob/main/docs/subagent-extension-limitations.md\nSelect individual extensions in the submenu. None by default. Save and apply affects newly opened sessions, not already-open agents.",
           },
           checklistRow(draft.checklistIntegration, checklistStatus()),
-          {
-            id: "finalRecap",
-            label: "[lab] Final Recap",
-            value: draft.finalRecap ? "On" : "Off",
-            help: "Experimental: when detached agents finish or fail and the main agent is idle, automatically ask the main agent to summarize their results.\nEnabling this may cause extra model turns and uses more tokens and context.\nOff by default. Subagent Mode Off suppresses automatic summaries.",
-          },
           {
             id: "scope",
             label: "Save scope",
@@ -691,13 +694,15 @@ async function configureAgentsDialog(
         await configureFooterDisplay(ctx, draft, layers);
       } else if (action === "housekeeping") {
         await configureHousekeeping(ctx, draft, layers);
+      } else if (action === "forkHistorySummaries") {
+        draft.forkHistorySummaries = !draft.forkHistorySummaries;
       } else if (action === "nerdFontIcons") {
         draft.nerdFontIcons = !draft.nerdFontIcons;
       } else if (action === "loaderStyle") {
         const styles = availableLoaderStyles(draft.nerdFontIcons);
         const style = await dialogMenu(
           ctx,
-          "[lab] Loader style",
+          "Loader style",
           LOADER_OPTIONS.filter((option) => styles.includes(option.id)),
           { selectedId: effectiveLoaderStyle(draft.loaderStyle, draft.nerdFontIcons) },
         );
@@ -713,8 +718,6 @@ async function configureAgentsDialog(
             "warning",
           );
         else draft.checklistIntegration = !draft.checklistIntegration;
-      } else if (action === "finalRecap") {
-        draft.finalRecap = !draft.finalRecap;
       } else if (action === "scope") {
         if (!ctx.isProjectTrusted())
           ctx.ui.notify("Project settings require a trusted project; saving globally.", "warning");

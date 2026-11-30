@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HistoryCapsule, HistoryObservation } from "./orch/history.ts";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
@@ -145,13 +146,24 @@ export interface TranscriptObservation {
 }
 export type TranscriptListener = (snapshot: TranscriptSnapshot) => void;
 
+/** Opaque session metadata needed to reproduce inherited context transformations. */
+export interface InheritedContextEntry {
+  customType: string;
+  data: unknown;
+}
+
 export interface AgentDriver {
   prompt(message: string): Promise<void>;
   steer(message: string, origin?: ThreadOrigin): Promise<void>;
-  followUp(message: string, origin?: ThreadOrigin): Promise<void>;
+  followUp(message: string, origin?: ThreadOrigin): Promise<boolean | void> | boolean | void;
   snapshot(): AgentMessage[];
   /** 用于继承的模型上下文及新增尾部；缺省时使用无投影驱动的原始快照。 */
   contextSnapshot?(): AgentMessage[];
+  contextEntries?(): InheritedContextEntry[];
+  /** Branch-local sampled observations and the position at which a sample was taken. */
+  history?(): HistoryCapsule;
+  historyAnchor?(): string | null;
+  appendHistory?(observation: HistoryObservation, anchor?: string | null): boolean;
   observeTranscript?(listener: TranscriptListener): TranscriptObservation;
   output(): string;
   abort(): Promise<void>;
@@ -162,8 +174,11 @@ export interface AgentDriver {
 }
 export interface DriverOptions {
   path: string;
+  /** Whether the configured depth limit permits another level of children. */
+  canSpawnChildren?: boolean;
   type: AgentType;
   inherited: AgentMessage[];
+  inheritedContextEntries?: InheritedContextEntry[];
   tools: ToolDefinition[];
   onEvent(event: DriverEvent): void;
   shouldPause(): boolean;
@@ -204,6 +219,9 @@ export interface SavedThread {
   definition: AgentType;
   /** Reserved threads may not have a transcript yet; preserve their initial context. */
   inherited?: AgentMessage[];
+  inheritedContextEntries?: InheritedContextEntry[];
+  /** Inheritance policy frozen for a reservation awaiting its parent snapshot. */
+  compactHistory?: boolean;
 }
 export interface ThreadService {
   list(): ThreadView[];
@@ -225,12 +243,12 @@ export interface ThreadService {
   ): Promise<ThreadView>;
   wait(path: string, timeoutMs?: number, signal?: AbortSignal): Promise<ThreadView>;
   update(message: string): ThreadView;
-  pause(reason: string): ThreadView;
+  pause(reason: string, wakeParent?: boolean): ThreadView;
   requestPause(path: string, reason?: string): ThreadView;
   interrupt(path: string): Promise<ThreadView>;
   acquireTakeover(path: string): ThreadView;
   releaseTakeover(path: string, options?: { notify?: boolean }): ThreadView;
-  stop(path: string): Promise<ThreadView>;
+  stop(path: string, wakeParent?: boolean): Promise<ThreadView>;
 }
 export type DriverFactory = (options: DriverOptions) => Promise<AgentDriver>;
 export type ThreadEvent =
@@ -244,6 +262,7 @@ export type ThreadEvent =
       recipient: string;
       async: boolean;
       origin: ThreadOrigin;
+      wakeParent?: boolean;
     }
   /** A spawn timeout elapsed while the child is still running. The child is NOT stopped. */
   | {
@@ -263,10 +282,17 @@ export interface ThreadActivity {
   run: number;
   /** Oldest to newest, bounded. */
   recent: readonly string[];
+  /** Session branch position and time when this activity sample was taken. */
+  anchor?: string | null;
+  at?: number;
 }
 export interface ManagerOptions {
   createDriver: DriverFactory;
   rootSnapshot(): AgentMessage[];
+  rootContextEntries?(): InheritedContextEntry[];
+  rootHistory?(): HistoryCapsule;
+  forkHistorySummaries?: boolean;
+  housekeepingEnabled?: boolean;
   getType(name: string): AgentType;
   toolsFor(path: string): ToolDefinition[];
   onEvent?(event: ThreadEvent): void;

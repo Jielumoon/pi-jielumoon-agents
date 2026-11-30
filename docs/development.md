@@ -3,6 +3,7 @@
 ```sh
 npm ci
 npm run check          # typecheck
+npm run build          # compile src/ -> dist/ (.js + .d.ts)
 npm test
 npm run format:check
 ```
@@ -15,6 +16,7 @@ Tests run offline with no model credentials. Scripted-provider SDK tests cover n
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `src/index.ts`                                                               | Parent-session lifecycle and extension wiring                                                                      |
 | `src/orch/manager.ts`                                                        | Ownership, lifecycle, retained registry. `scope(caller)` gives tools and UI the same caller-bound `ThreadService`. |
+| `src/orch/registry.ts`                                                       | Registry persistence: a full entry per attach, then deltas of changed fields                                       |
 | `src/orch/runtime.ts`                                                        | Isolated pi SDK sessions, providers, safe turn boundaries                                                          |
 | `src/orch/paths.ts`                                                          | Canonical ancestry and context snapshots                                                                           |
 | `src/orch/mailbox.ts`                                                        | Input persistence, replay, transcript reconciliation                                                               |
@@ -66,7 +68,7 @@ git tag -a v<version> -m v<version>
 git push && git push --tags
 ```
 
-The package ships TypeScript sources and `agents/`; check `files` in `package.json` when adding assets.
+本分支通过 `pi.extensions: ["./src/index.ts"]` 从源码加载，本地目录安装不需要构建。发布包仍附带编译 ESM（`dist/**/*.js`）、入口声明（`dist/index.d.ts`）和 `agents/`；`npm run build` / `prepack` 生成 `dist/`，不输出源码映射。新增资源时核对 `package.json` 的 `files`。
 
 ## Background
 

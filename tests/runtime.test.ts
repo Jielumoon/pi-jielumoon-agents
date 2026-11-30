@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -80,7 +80,7 @@ const countTextMessages = (messages: unknown[], text: string): number =>
   messages.filter((message) => messageText(message) === text).length;
 
 test("isolated real SDK driver without credentials", async (t) => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "pi-subagent-runtime-"));
+  const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "pi-subagent-runtime-")));
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = directory;
   const drivers: AgentDriver[] = [];
@@ -278,6 +278,123 @@ test("isolated real SDK driver without credentials", async (t) => {
       setScopedModels("runtime-test/model/with/slashes", "runtime-other/backup");
       setRootModel("runtime-test/model/with/slashes");
     };
+
+    await t.test("history is branch-local, persists once, and rejects stale anchors", async () => {
+      const capsule = {
+        version: 1,
+        observations: [{ path: "/root", run: 1, at: 1, text: "Inspecting project" }],
+        omitted: 0,
+      };
+      const checkpoints: Extract<DriverEvent, { kind: "checkpoint" }>[] = [];
+      const driver = await create(
+        options({
+          path: "/root/history",
+          inheritedContextEntries: [{ customType: "subagent-history-capsule", data: capsule }],
+          onEvent: (event) => {
+            if (event.kind === "checkpoint") checkpoints.push(event);
+          },
+        }),
+      );
+      const anchor = driver.historyAnchor!();
+      const observation = { path: "/root/history", run: 1, at: 2, text: "Editing files" };
+      checkpoints.length = 0;
+      assert.equal(driver.appendHistory!(observation, "not-on-this-branch"), false);
+      assert.equal(driver.appendHistory!(observation, anchor), true);
+      assert.equal(checkpoints.length, 1);
+      assert.equal(checkpoints[0]!.sessionLeafId, driver.sessionLeafId);
+      assert.notEqual(checkpoints[0]!.sessionLeafId, anchor);
+      assert.equal(driver.appendHistory!(observation, anchor), true);
+      assert.equal(checkpoints.length, 1, "deduplicated observations must not checkpoint");
+      assert.deepEqual(driver.history!().observations, [...capsule.observations, observation]);
+      const file = driver.sessionFile!;
+      const leaf = checkpoints[0]!.sessionLeafId;
+      await driver.dispose();
+      const resumed = await create(
+        options({ path: "/root/history", sessionFile: file, sessionLeafId: leaf }),
+      );
+      assert.deepEqual(resumed.history!().observations, [...capsule.observations, observation]);
+      const stored = SessionManager.open(
+        file,
+        ctx.sessionManager.getSessionDir(),
+        ctx.cwd,
+      ).getBranch();
+      assert.equal(
+        stored.filter((entry) => entry.type === "custom" && entry.customType === "subagent-history")
+          .length,
+        1,
+      );
+    });
+
+    await t.test("prune metadata is present at session_start and remains child-local", async () => {
+      const extensionDir = path.join(directory, "extensions");
+      await mkdir(extensionDir);
+      const extensionFile = path.join(extensionDir, "prune-test.ts");
+      await writeFile(
+        extensionFile,
+        `
+        export default function(pi) {
+          let ids = [];
+          pi.on("session_start", (_event, ctx) => {
+            ids = ctx.sessionManager.getBranch().flatMap(e =>
+              e.type === "custom" && e.customType === "context-prune-index"
+                ? e.data.toolCalls.map(c => c.toolCallId) : []);
+          });
+          pi.on("context", event => ({ messages: event.messages.filter(m =>
+            m.role !== "toolResult" || !ids.includes(m.toolCallId)) }));
+        }
+      `,
+      );
+      const index = {
+        customType: "context-prune-index",
+        data: { toolCalls: [{ toolCallId: "call-1" }] },
+      };
+      const frontier = {
+        customType: "context-prune-frontier",
+        data: { lastAttemptedToolCallId: "call-1" },
+      };
+      const result = {
+        role: "toolResult" as const,
+        toolCallId: "call-1",
+        toolName: "test",
+        content: [{ type: "text" as const, text: "secret raw output" }],
+        isError: false,
+        timestamp: Date.now(),
+      };
+      const inherited = [toolCall("call-1", "test"), result];
+      try {
+        subagentExtensions = [extensionFile];
+        const child = await create(
+          options({ path: "/root/pruned", inherited, inheritedContextEntries: [index, frontier] }),
+        );
+        assert.deepEqual(child.contextEntries?.(), [index, frontier]);
+        await child.prompt("test pruning");
+        assert.equal(
+          requests.at(-1)!.messages.some((m) => messageText(m) === "secret raw output"),
+          false,
+        );
+        const branch = SessionManager.open(child.sessionFile!).getBranch();
+        assert.ok(branch.some((e) => e.type === "message" && e.message.role === "toolResult"));
+        assert.equal(
+          root
+            .getBranch()
+            .some((e) => e.type === "custom" && e.customType === "context-prune-index"),
+          false,
+        );
+        subagentExtensions = false;
+        const plain = await create(
+          options({ path: "/root/plain", inherited, inheritedContextEntries: [index, frontier] }),
+        );
+        await plain.prompt("test without extension");
+        assert.equal(
+          requests.at(-1)!.messages.some((m) => messageText(m) === "secret raw output"),
+          true,
+        );
+        assert.deepEqual(plain.contextEntries?.(), [index, frontier]);
+      } finally {
+        subagentExtensions = false;
+        await rm(extensionDir, { recursive: true, force: true });
+      }
+    });
 
     await t.test(
       "configured hooks are opt-in, child-local, filtered and cleaned up on resume",
@@ -723,7 +840,10 @@ test("isolated real SDK driver without credentials", async (t) => {
           );
           await writeFile(projectFile, hook("AUTO PROJECT EXTENSION"));
           // Select every supported entry-point form, without an extensions setting.
-          subagentExtensions = [...files.map((file) => path.join(extensionDir, file)), projectFile];
+          subagentExtensions = [
+            ...files.map((file) => `$PI_CODING_AGENT_DIR/extensions/${file}`),
+            path.relative(cwd, projectFile),
+          ];
           const untrusted = await create(options({ path: "/root/auto-untrusted" }));
           await untrusted.prompt("load auto-discovered selections");
           for (const index of files.keys())
@@ -731,7 +851,7 @@ test("isolated real SDK driver without credentials", async (t) => {
           assert.doesNotMatch(requests.at(-1)!.system, /AUTO PROJECT EXTENSION/);
           await untrusted.dispose();
           ctx.isProjectTrusted = () => true;
-          subagentExtensions = [projectFile];
+          subagentExtensions = [path.relative(cwd, projectFile)];
           const trusted = await create(options({ path: "/root/auto-trusted" }));
           await trusted.prompt("load only the selected project file");
           assert.match(requests.at(-1)!.system, /AUTO PROJECT EXTENSION/);
@@ -794,7 +914,19 @@ test("isolated real SDK driver without credentials", async (t) => {
           );
           await assertSpawnMatches(preferred);
           setScopedModels();
-          assert.throws(() => factory.resolveAgentSettings(preferred, "/root"), /scoped-models/);
+          assert.equal(
+            factory.resolveAgentSettings(preferred, "/root").model,
+            "runtime-other/backup",
+          );
+          await assertSpawnMatches(preferred);
+          assert.throws(
+            () => factory.resolveAgentSettings({ ...plain, models: ["missing/model"] }, "/root"),
+            (error: unknown) => {
+              assert.match(String(error), /available models/i);
+              assert.doesNotMatch(String(error), /\/scoped-models/);
+              return true;
+            },
+          );
           modelSelection = "pick-first-available";
           const parent = await assertSpawnMatches(preferred);
           assert.deepEqual(factory.resolveAgentSettings(plain, parent), {
@@ -1123,6 +1255,25 @@ test("isolated real SDK driver without credentials", async (t) => {
               );
             }
           }
+          for (const canSpawnChildren of [true, false]) {
+            next = answer("depth guidance");
+            const driver = await create(
+              options({
+                path: `/root/depth-${canSpawnChildren}`,
+                tools: custom,
+                canSpawnChildren,
+              }),
+            );
+            await driver.prompt("Check depth guidance");
+            const system = requests.at(-1)!.system;
+            assert.match(
+              system,
+              canSpawnChildren
+                ? /may spawn subagents of your own if useful/
+                : /cannot spawn any more subagents/,
+            );
+            if (!canSpawnChildren) assert.doesNotMatch(system, /Name child paths/);
+          }
           // Broader modes ignore unavailable names in the lists they bypass.
           for (const mode of ["all-except-blocked", "all"] as const) {
             toolFiltering = mode;
@@ -1236,6 +1387,7 @@ test("isolated real SDK driver without credentials", async (t) => {
           options({
             type: { ...options().type, model: "runtime-test/model/with/slashes" },
             inherited: [
+              { role: "user", content: "parent task", timestamp: Date.now() },
               answer("inherited answer"),
               {
                 role: "custom",
@@ -1272,10 +1424,19 @@ test("isolated real SDK driver without credentials", async (t) => {
           "ONLY CHILD PROMPT",
           "Your thread path is /root/child",
           "Your lexical parent is /root",
+          "Treat it as historical context, not your assignment; do not replay its tasks or actions.",
+          "Your initial assignment is the task message after that history; follow subsequent instructions for your thread.",
           "agent_pause",
         ])
           assert.ok(system.includes(marker), marker);
         assert.ok(!system.includes("PARENT CONTEXT") && !system.includes("PARENT APPEND"));
+        const messages = requests.at(-1)!.messages;
+        const parentTask = messages.findIndex((msg) => messageText(msg) === "parent task");
+        const childTask = messages.findIndex((msg) => messageText(msg) === "task");
+        assert.ok(
+          parentTask >= 0 && childTask > parentTask,
+          "child task follows inherited history",
+        );
         assert.equal(countMessages(driver.snapshot(), "custom", "Inherited extension context"), 1);
         assert.ok(
           driver
@@ -1320,6 +1481,87 @@ test("isolated real SDK driver without credentials", async (t) => {
         );
       },
     );
+
+    await t.test("returns the final answer after inherited history is compacted", async () => {
+      const usageEvents: Extract<DriverEvent, { kind: "usage" }>[] = [];
+      const inherited = Array.from({ length: 200 }, (_, index) => ({
+        role: "user" as const,
+        content: [{ type: "text" as const, text: `Inherited ${index}: ${"history ".repeat(200)}` }],
+        timestamp: Date.now(),
+      }));
+      const driver = await create(options({
+        path: "/root/compacted-output", inherited,
+        onEvent: (event) => { if (event.kind === "usage") usageEvents.push(event); },
+      }));
+      const baseline = driver.snapshot().length;
+      next = {
+        ...answer("Final answer after compaction"),
+        usage: {
+          ...answer("").usage, input: 90000, totalTokens: 90001,
+          cost: { input: 0.5, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 },
+        },
+      };
+      try {
+        await driver.prompt("Review the inherited history");
+      } finally {
+        next = answer("child answer");
+      }
+      const snapshot = driver.snapshot();
+      const session = SessionManager.open(driver.sessionFile!);
+      const compactions = session.getBranch().filter((entry) => entry.type === "compaction");
+      assert.ok(compactions.length > 0);
+      const compactionCost = compactions.reduce((sum, entry) => sum + (entry.usage?.cost.total ?? 0), 0);
+      assert.ok(compactionCost > 0, "真实压缩请求产生非零费用");
+      assert.equal(usageEvents.at(-1)?.costUsd, 0.5 + compactionCost);
+      assert.equal(usageEvents.at(-1)?.inputTokens,
+        90000 + compactions.reduce((sum, entry) => sum + (entry.usage?.input ?? 0)
+          + (entry.usage?.cacheRead ?? 0) + (entry.usage?.cacheWrite ?? 0), 0));
+      assert.ok(snapshot.length < baseline, "compaction replaced the inherited context");
+      assert.equal(countMessages(snapshot, "assistant", "Final answer after compaction"), 1);
+      assert.equal(driver.output(), "Final answer after compaction");
+      driver.dispose();
+      usageEvents.length = 0;
+      const reopened = await create(options({
+        path: "/root/compacted-output", sessionFile: driver.sessionFile!, inherited: [],
+        onEvent: (event) => { if (event.kind === "usage") usageEvents.push(event); },
+      }));
+      try {
+        await reopened.prompt("压缩后继续");
+        assert.equal(usageEvents.at(-1)?.costUsd, next.usage.cost.total, "恢复不重算历史压缩费用");
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    await t.test("压缩费用只累计成功结果，重复事件和失败不会重复入账", async () => {
+      const usageEvents: Extract<DriverEvent, { kind: "usage" }>[] = [];
+      const subscribe = t.mock.method(AgentSession.prototype, "subscribe");
+      const driver = await create(options({
+        path: "/root/compaction-usage",
+        onEvent: (event) => { if (event.kind === "usage") usageEvents.push(event); },
+      }));
+      const accept = subscribe.mock.calls.at(-1)!.arguments[0];
+      subscribe.mock.restore();
+      const result = {
+        summary: "摘要", firstKeptEntryId: "test", tokensBefore: 100,
+        usage: { ...answer("").usage,
+          cost: { input: 0.1, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.1 } },
+      };
+      const event = { type: "compaction_end" as const, reason: "manual" as const,
+        result, aborted: false, willRetry: false };
+      try {
+        await accept({ ...event, aborted: true });
+        await accept({ ...event, errorMessage: "压缩失败" });
+        await accept({ ...event, result: undefined });
+        assert.equal(usageEvents.length, 0);
+        await accept(event);
+        await accept({ ...event });
+        assert.equal(usageEvents.length, 1);
+        assert.equal(usageEvents[0]!.costUsd, 0.1);
+      } finally {
+        driver.dispose();
+      }
+    });
 
     await t.test("pause settles after tools, then dispose/reopen same JSONL resumes", async () => {
       pause = false;
@@ -1373,6 +1615,82 @@ test("isolated real SDK driver without credentials", async (t) => {
           .some((request) => JSON.stringify(request.messages).includes("queued refinement")),
       );
     });
+
+    await t.test(
+      "follow-up admission spans a live SDK run only through its final drain",
+      async () => {
+        next = answer("startup accepted");
+        const startup = await create(options({ path: "/root/startup-follow-up" }));
+        const startupCalls = calls;
+        assert.equal(await startup.followUp!("queued before prompt"), true);
+        await startup.prompt("startup task");
+        assert.equal(
+          calls,
+          startupCalls + 2,
+          "a follow-up admitted before prompt starts is retained",
+        );
+
+        const extensionDir = path.join(directory, "extensions");
+        await mkdir(extensionDir, { recursive: true });
+        const extensionFile = path.join(extensionDir, "boundary.ts");
+        await writeFile(
+          extensionFile,
+          `export default function(pi) {
+          let starts = 0;
+          let continued = false;
+          pi.on("agent_start", async () => {
+            if (++starts === 2) await (globalThis).wakeAtAgentStart();
+          });
+          pi.on("agent_end", async () => {
+            if (continued) return;
+            continued = true;
+            await (globalThis).wakeAtAgentEnd();
+          });
+          pi.on("agent_settled", async () => {
+            await (globalThis).wakeAtAgentSettled();
+          });
+        }`,
+        );
+        subagentExtensions = ["$PI_CODING_AGENT_DIR/extensions/boundary.ts"];
+        const globals = globalThis as unknown as Record<string, unknown>;
+        let endAdmission: boolean | void = undefined;
+        let startAdmission: boolean | void = undefined;
+        let settledAdmission: boolean | void = undefined;
+        try {
+          const boundary = await create(options({ path: "/root/follow-up-boundary" }));
+          globals.wakeAtAgentEnd = async () => {
+            endAdmission = await boundary.followUp!("safe agent_end continuation");
+          };
+          globals.wakeAtAgentStart = async () => {
+            startAdmission = await boundary.followUp!("safe fresh agent_start");
+          };
+          globals.wakeAtAgentSettled = async () => {
+            settledAdmission = await boundary.followUp!("too late after final drain");
+          };
+          const boundaryCalls = calls;
+          next = answer("boundary complete");
+          await boundary.prompt("boundary task");
+          assert.equal(endAdmission, true, "agent_end handlers must retain admission");
+          assert.equal(startAdmission, true, "a fresh continuation must reopen admission first");
+          assert.equal(
+            calls,
+            boundaryCalls + 3,
+            "agent_end and agent_start handlers can safely continue the run",
+          );
+          assert.equal(
+            settledAdmission,
+            false,
+            "settling SDKs must not accept a stranded follow-up",
+          );
+          assert.equal(countMessages(boundary.snapshot(), "user", "too late after final drain"), 0);
+        } finally {
+          delete globals.wakeAtAgentEnd;
+          delete globals.wakeAtAgentStart;
+          delete globals.wakeAtAgentSettled;
+          subagentExtensions = false;
+        }
+      },
+    );
 
     await t.test(
       "durable queued steering and running updates replay once after reopening a selected leaf",
@@ -1456,7 +1774,7 @@ test("isolated real SDK driver without credentials", async (t) => {
         await new Promise((resolve) => setImmediate(resolve));
         await driver.steer("queued after acceptance");
         const sessionFile = driver.sessionFile!;
-        setScopedModels();
+        setScopedModels("runtime-other/backup");
         releaseDone();
         await run;
         beforeDone = undefined;
@@ -1536,7 +1854,7 @@ test("isolated real SDK driver without credentials", async (t) => {
       "explicit scoped preferences are ordered, fail closed, and cached drivers reselect after scope changes",
       async () => {
         const baselineCalls = calls;
-        setScopedModels();
+        setScopedModels("runtime-other/backup");
         await assert.rejects(
           create(
             options({
@@ -1552,7 +1870,6 @@ test("isolated real SDK driver without credentials", async (t) => {
             assert.match(String(error), /empty-scope/);
             assert.match(String(error), /runtime-test\/model\/with\/slashes/);
             assert.match(String(error), /\/scoped-models/);
-            assert.match(String(error), /\[\]/);
             return true;
           },
         );
@@ -1592,14 +1909,23 @@ test("isolated real SDK driver without credentials", async (t) => {
         assertModel("runtime-other/backup");
 
         setScopedModels();
+        next = answer("unrestricted scope");
+        await cached.prompt("scope unrestricted");
+        assertModel("runtime-other/backup");
+
+        setScopedModels("runtime-test/fallback");
         const rejectedCalls = calls;
-        await assert.rejects(cached.prompt("scope lost"), /\/scoped-models/);
+        await assert.rejects(cached.prompt("no preferred model in scope"), /\/scoped-models/);
         assert.equal(calls, rejectedCalls);
 
         setScopedModels("runtime-test/model/with/slashes");
         next = answer("cached switched");
         await cached.prompt("scope regained");
         assertModel("runtime-test/model/with/slashes");
+        setScopedModels();
+        next = answer("scope unrestricted again");
+        await cached.prompt("prefer first available again");
+        assertModel("runtime-other/backup");
       },
     );
 

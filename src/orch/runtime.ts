@@ -31,19 +31,17 @@ import { TranscriptChannel } from "./transcript.ts";
 import { toolSummary } from "../tool-summary.ts";
 import { parentPath } from "./paths.ts";
 import { ModelContextSnapshot } from "./context-snapshot.ts";
+import { delegationGuidance } from "./prompt.ts";
 import { discoverSubagentExtensions, selectSubagentExtensions } from "./extensions.ts";
 import type { InheritedToolSource } from "./inherited-tools.ts";
+import { inheritedContextEntries } from "./context-entries.ts";
+import { HISTORY_ENTRY, readHistory } from "./history.ts";
 import type {
   ModelSelectionMode,
   SubagentExtensionSelection,
   ToolFilteringMode,
 } from "../prefs/settings.ts";
-import {
-  modelIdentity,
-  getModelPreferences,
-  selectPreferredModel,
-  ModelPreferenceError,
-} from "../prefs/models.ts";
+import { modelIdentity, getModelPreferences, selectPreferredModel } from "../prefs/models.ts";
 import {
   THINKING_LEVELS,
   type AgentType,
@@ -269,27 +267,18 @@ export function createDriverFactory(
     const available = new Set(availableModelCandidates().map(({ model }) => modelIdentity(model)));
     return scopedModels.filter(({ model }) => available.has(modelIdentity(model)));
   };
+  // Pi represents an unrestricted scope with an empty array.
   const selectTypeModelPreference = (
     type: AgentType,
-    candidates: readonly { model: { provider: string; id: string } }[],
+    scopedModels: readonly ScopedModel[],
     filtering: boolean,
   ) => {
-    try {
-      return selectPreferredModel(type, candidates, filtering);
-    } catch (error) {
-      if (
-        filtering &&
-        candidates.length === 0 &&
-        error instanceof Error &&
-        !error.message.includes("[]")
-      ) {
-        const message = `${error.message} Current /scoped-models scope: [].`;
-        throw error instanceof ModelPreferenceError
-          ? new ModelPreferenceError(message, error.scopedModelFiltering)
-          : new Error(message);
-      }
-      throw error;
-    }
+    const restricted = filtering && scopedModels.length > 0;
+    return selectPreferredModel(
+      type,
+      restricted ? availableScopedModels(scopedModels) : availableModelCandidates(),
+      restricted,
+    );
   };
   // Discovery and new/restored drivers share model selection and thinking inheritance.
   const resolveInitialSettings = (
@@ -310,11 +299,8 @@ export function createDriverFactory(
       id = ctx.model?.id;
     } else if (preferences !== undefined) {
       const filtering = mode === "pick-first-scoped";
-      const candidates = filtering
-        ? availableScopedModels(normalizeScopedModels(ctx.scopedModels))
-        : availableModelCandidates();
       ({ provider, id } = parseModelIdentity(
-        selectTypeModelPreference(type, candidates, filtering)!,
+        selectTypeModelPreference(type, normalizeScopedModels(ctx.scopedModels), filtering)!,
       ));
     } else if (restored?.model) {
       provider = restored.model.provider;
@@ -414,6 +400,9 @@ export function createDriverFactory(
           sessionManager.appendMessage(message);
         }
       }
+      for (const entry of options.inheritedContextEntries ?? []) {
+        sessionManager.appendCustomEntry(entry.customType, entry.data);
+      }
     }
     const restored = options.sessionFile ? sessionManager.buildSessionContext() : undefined;
     const modelSelection = getModelSelection();
@@ -422,9 +411,9 @@ export function createDriverFactory(
       modelSelection === "use-current" ? undefined : getModelPreferences(options.type);
     const filteringEnabled = () => getModelSelection() === "pick-first-scoped";
     const selectModelPreference = (
-      candidates: readonly { model: { provider: string; id: string } }[],
+      scopedModels: readonly ScopedModel[],
       filtering = filteringEnabled(),
-    ) => selectTypeModelPreference(options.type, candidates, filtering);
+    ) => selectTypeModelPreference(options.type, scopedModels, filtering);
     const initialScopedModels = normalizeScopedModels(ctx.scopedModels);
     const { provider, id, thinkingLevel } = resolveInitialSettings(
       options.type,
@@ -593,10 +582,13 @@ export function createDriverFactory(
         options.type.systemPrompt,
         `Your thread path is ${options.path}.`,
         options.parentPath
-          ? `Your lexical parent is ${options.parentPath}; inherited conversation comes only from that parent.`
+          ? `Your lexical parent is ${options.parentPath}; inherited conversation comes only from that parent. Treat it as historical context, not your assignment; do not replay its tasks or actions. Your initial assignment is the task message after that history; follow subsequent instructions for your thread.`
           : "You are an independent root thread with no inherited history.",
         "When finished, give your final answer normally so it can be handed back. To retain unfinished work without a final answer, call agent_pause (if available), then stop; resume only when instructed.",
-        ...(allowed.has("agent_spawn") && allowed.has("agent_wait")
+        delegationGuidance(options.canSpawnChildren !== false),
+        ...(options.canSpawnChildren !== false &&
+        allowed.has("agent_spawn") &&
+        allowed.has("agent_wait")
           ? [
               "Name child paths with concise task-based kebab-case slugs (e.g. /root/controller-security-research), independent of type.",
               "For independent parallel work, launch all siblings with agent_spawn wait:false before calling agent_wait. Children share the main conversation's depth and concurrency limits; waiting parents count as active. Do not delegate work beyond your assigned scope.",
@@ -777,10 +769,7 @@ export function createDriverFactory(
       liveScopedModels: readonly ScopedModel[],
     ) => {
       if (!filteringEnabled() || modelPreferences === undefined) return;
-      const preferredIdentity = selectModelPreference(
-        availableScopedModels(liveScopedModels),
-        true,
-      );
+      const preferredIdentity = selectModelPreference(liveScopedModels, true);
       if (!preferredIdentity) return;
       if (!currentIdentity) throw new Error(`Subagent ${options.path} has no selected model`);
       if (currentIdentity !== preferredIdentity) {
@@ -807,10 +796,7 @@ export function createDriverFactory(
         updateResolved();
         return;
       }
-      const preferredIdentity = selectModelPreference(
-        availableScopedModels(liveScopedModels),
-        true,
-      );
+      const preferredIdentity = selectModelPreference(liveScopedModels, true);
       if (!preferredIdentity) {
         updateResolved();
         return;
@@ -879,20 +865,31 @@ export function createDriverFactory(
       sessionManager.appendMessage(buildBootstrapMessage());
       emit("activity", BOOTSTRAP_MESSAGE);
     };
+    // agent_end is the low-level run drain, not necessarily SDK settlement: agent_end
+    // handlers may enqueue work for a fresh core run. Close admission when the SDK publishes
+    // that event after its extension handlers, and reopen on the next agent_start.
+    let acceptingFollowUps = true;
+    const continueAgent = session.agent.continue.bind(session.agent);
+    session.agent.continue = async () => {
+      acceptingFollowUps = true;
+      await continueAgent();
+    };
     const queueAccepted = async (
       kind: "steer" | "followUp",
       content: string,
       origin: ThreadOrigin = "model",
     ) => {
+      if (kind === "followUp" && !acceptingFollowUps && !options.shouldPause()) return false;
       assertCurrentModelAuthorized();
       ensurePersistedSession();
       const accepted = mailbox.accept(kind, content, Date.now(), origin);
       emitCheckpoint();
       // 暂停尚未落定时只落账，避免 SDK 再次从队列启动请求。
-      if (options.shouldPause()) return;
+      if (options.shouldPause()) return true;
       if (kind === "followUp") session.agent.followUp(buildQueuedUserMessage(accepted));
       else session.agent.steer(buildQueuedUserMessage(accepted));
       mailbox.markEnqueued(accepted.id);
+      return true;
     };
     const resumePending = async () => {
       for (const accepted of mailbox.replayablePending()) {
@@ -935,7 +932,9 @@ export function createDriverFactory(
     let disposed = false;
     let running = false;
     let aborted = false;
-    let baseline = session.messages.length;
+    // Compaction can replace session.messages during a prompt, invalidating any saved index.
+    const promptResult: { lastAssistant?: AssistantMessage } = {};
+    const getLastAssistant = () => promptResult.lastAssistant;
     // Subscribe after inherited/restored history is loaded; only new assistant events are counted.
     let settledInput = 0;
     let settledOutput = 0;
@@ -945,8 +944,8 @@ export function createDriverFactory(
     let abortPromise: Promise<void> | undefined;
     const emit = (kind: "activity" | "error", text: string, detail?: string) =>
       options.onEvent({ kind, text: text.slice(0, 1000), ...(detail ? { detail } : {}) });
-    const assistantUsage = (message: AssistantMessage) => {
-      const usage = message.usage;
+    const usageTotals = (usage: AssistantMessage["usage"] | undefined) => {
+      if (!usage) return;
       const input = usage.input + usage.cacheRead + usage.cacheWrite;
       const output = usage.output;
       if (!Number.isFinite(input) || !Number.isFinite(output)) return;
@@ -983,7 +982,11 @@ export function createDriverFactory(
     const activeTools = new Map<string, string>();
     const emitActivity = (detail?: string) => emit("activity", [...activeTools.values()].at(-1) ?? assistantActivity, detail);
     const unsubscribe = session.subscribe((event) => {
+      if (event.type === "agent_start") acceptingFollowUps = true;
+      else if (event.type === "agent_end") acceptingFollowUps = false;
       transcript.accept(event);
+      if (running && event.type === "message_end" && event.message.role === "assistant")
+        promptResult.lastAssistant = event.message;
       switch (event.type) {
         case "agent_start":
         case "agent_end":
@@ -1026,12 +1029,14 @@ export function createDriverFactory(
           emitActivity();
           break;
       }
-      if (
-        (event.type === "message_update" || event.type === "message_end") &&
-        event.message.role === "assistant" &&
-        !countedUsage.has(event.message)
-      ) {
-        const usage = assistantUsage(event.message);
+      const usageSource =
+        (event.type === "message_update" || event.type === "message_end") && event.message.role === "assistant"
+          ? event.message
+          : event.type === "compaction_end" && !event.aborted && !event.errorMessage
+            ? event.result
+            : undefined;
+      if (usageSource && !countedUsage.has(usageSource)) {
+        const usage = usageTotals(usageSource.usage);
         if (event.type === "message_update") {
           if (usage?.reported)
             options.onEvent({
@@ -1043,7 +1048,7 @@ export function createDriverFactory(
               partial: true,
             });
         } else {
-          countedUsage.add(event.message);
+          countedUsage.add(usageSource);
           if (usage) {
             settledInput += usage.input;
             settledOutput += usage.output;
@@ -1077,8 +1082,9 @@ export function createDriverFactory(
         assertOpen();
         if (running) throw new Error("Subagent is already running; use steer instead");
         running = true;
+        acceptingFollowUps = true;
         aborted = false;
-        baseline = session.messages.length;
+        promptResult.lastAssistant = undefined;
         finalOutput = "";
         try {
           await enforceScopedModelPolicy();
@@ -1087,10 +1093,7 @@ export function createDriverFactory(
           assertRunNotAborted();
           await session.prompt(message, { expandPromptTemplates: false });
           await session.waitForIdle();
-          const last = session.messages
-            .slice(baseline)
-            .filter((msg) => msg.role === "assistant")
-            .at(-1);
+          const last = getLastAssistant();
           if (aborted || last?.stopReason === "aborted") throw new Error("Subagent run aborted");
           if (last?.stopReason === "error")
             throw new Error(last.errorMessage || "Subagent model failed");
@@ -1104,6 +1107,7 @@ export function createDriverFactory(
           throw error;
         } finally {
           updateResolved();
+          acceptingFollowUps = false;
           running = false;
         }
       },
@@ -1113,13 +1117,38 @@ export function createDriverFactory(
       },
       async followUp(message, origin) {
         assertOpen();
-        await queueAccepted("followUp", message, origin);
+        return queueAccepted("followUp", message, origin);
       },
       snapshot() {
         return structuredClone(session.messages);
       },
       contextSnapshot() {
         return contextSnapshot.read(sessionManager);
+      },
+      contextEntries() {
+        return inheritedContextEntries(sessionManager.getBranch());
+      },
+      history() {
+        return readHistory(sessionManager.getBranch());
+      },
+      historyAnchor() {
+        return sessionManager.getLeafId();
+      },
+      appendHistory(observation, anchor) {
+        const branch = sessionManager.getBranch();
+        // A completion from an abandoned branch must never leak into the current one.
+        if (!anchor || !branch.some((entry) => entry.id === anchor)) return false;
+        const last = readHistory(branch).observations.at(-1);
+        if (
+          last &&
+          last.path === observation.path &&
+          last.run === observation.run &&
+          last.text === observation.text
+        )
+          return true;
+        sessionManager.appendCustomEntry(HISTORY_ENTRY, observation);
+        emitCheckpoint();
+        return true;
       },
       observeTranscript(listener) {
         assertOpen();

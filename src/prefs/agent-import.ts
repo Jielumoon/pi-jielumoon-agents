@@ -11,7 +11,7 @@ import { dialogText } from "../ui/dialog.ts";
 export const IMPORT_REQUEST_PREFIX =
   "Import ONLY the agents I selected in the pi-subagent-manager migration picker.";
 
-export const IMPORT_CHILD_TOOLS = [
+const IMPORT_CHILD_TOOLS = [
   "read",
   "bash",
   "powershell",
@@ -88,7 +88,7 @@ export function markImportOffered(agentDir: string): void {
   }
 }
 
-export function buildImportPrompt(options: {
+function buildImportPrompt(options: {
   candidates: readonly ImportCandidate[];
   agentDir: string;
   cwd: string;
@@ -115,7 +115,9 @@ export function buildImportPrompt(options: {
         destinationRule:
           "Keep user sources user-scoped and project sources project-scoped. Project destination is permitted only when non-null; ask before changing scope.",
         managerSettings: join(options.agentDir, "subagent-manager", "settings.json"),
-        configModule: fileURLToPath(new URL("./config.ts", import.meta.url)),
+        configModule: fileURLToPath(
+          new URL(`./config${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url),
+        ),
         existingTypes: options.existingTypes,
         scopedModels: options.scopedModels,
         scopedModelDetails: options.scopedModelDetails ?? [],

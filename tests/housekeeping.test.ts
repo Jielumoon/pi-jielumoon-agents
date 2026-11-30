@@ -114,6 +114,24 @@ test("tool argument snippets are single-line, bounded hints", () => {
   assert.equal(toolArgumentSnippet(cyclic), undefined);
 });
 
+test("summary receives the activity sampled when its request started", async (t) => {
+  const sampled: ThreadActivity[] = [];
+  const { summarizer, calls } = harness(t, {
+    apply: (_path, _run, _summary, input) => {
+      sampled.push(input);
+      return true;
+    },
+  });
+  const first = activity("/root/a", 1, "first");
+  summarizer.notify(first);
+  t.mock.timers.tick(1500);
+  await flush();
+  summarizer.notify(activity("/root/a", 1, "second"));
+  calls[0]!.resolve("Working");
+  await flush();
+  assert.deepEqual(sampled, [first]);
+});
+
 test("a burst of activity coalesces into one call using the newest activity", async (t) => {
   const { summarizer, calls, applied } = harness(t);
   for (let i = 1; i <= 5; i++) summarizer.notify(activity("/root/a", 1, `Tool: step-${i}`));
@@ -441,7 +459,7 @@ const assistant = (patch: Record<string, unknown>) => ({
 
 test("completer issues one tool-less streamSimple call with the abort signal and returns text", async () => {
   const mini = model("openai", "gpt-5-mini");
-  const { ctx, calls } = fakeContext({
+  const { ctx, calls, sessionManager } = fakeContext({
     available: [mini],
     stream: () => ({
       result: async () =>
@@ -469,6 +487,11 @@ test("completer issues one tool-less streamSimple call with the abort signal and
   assert.deepEqual(context.messages[0].content, [{ type: "text", text: "USER" }]);
   assert.equal(options.signal, controller.signal);
   assert.ok(options.maxTokens > 0 && options.maxTokens <= 200);
+  assert.equal(
+    options.sessionId,
+    sessionManager.getSessionId(),
+    "providers need it for routing headers",
+  );
 });
 
 test("completer rejects without a session, unavailable model, or provider error/abort", async () => {
@@ -752,7 +775,10 @@ test("manager offers bounded recent activity with detail and a per-run id", asyn
   driver.options.onEvent({ kind: "activity", text: "Tool: bash", detail: "npm test" });
   driver.options.onEvent({ kind: "error", text: "Tool bash: failed" });
   assert.equal(seen.length, 2);
-  assert.deepEqual(seen[1], {
+  const { at, anchor, ...observation } = seen[1]!;
+  assert.equal(typeof at, "number");
+  assert.equal(anchor, undefined);
+  assert.deepEqual(observation, {
     path: "/root/w",
     type: "worker",
     task: "Fix the flaky test",

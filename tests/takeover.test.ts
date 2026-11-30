@@ -15,6 +15,7 @@ function fixture(t: TestContext, gate?: Promise<void>, onEvent?: (event: ThreadE
     inputs: { mode: string; message: string; origin?: ThreadOrigin }[];
     aborts: number;
     disposed: boolean;
+    rejectFollowUp: boolean;
     finish(): void;
   }>();
   const events: ThreadEvent[] = [];
@@ -33,6 +34,7 @@ function fixture(t: TestContext, gate?: Promise<void>, onEvent?: (event: ThreadE
         inputs: [] as { mode: string; message: string; origin?: ThreadOrigin }[],
         aborts: 0,
         disposed: false,
+        rejectFollowUp: false,
         finish: () => finish(),
       };
       drivers.set(options.path, data);
@@ -46,7 +48,11 @@ function fixture(t: TestContext, gate?: Promise<void>, onEvent?: (event: ThreadE
           });
         },
         steer: async (message, origin) => { data.inputs.push({ mode: "steer", message, origin }); },
-        followUp: async (message, origin) => { data.inputs.push({ mode: "followUp", message, origin }); },
+        followUp: async (message, origin) => {
+          if (data.rejectFollowUp) return false;
+          data.inputs.push({ mode: "followUp", message, origin });
+          return true;
+        },
         snapshot: () => [],
         output: () => "保留的结果",
         abort: async () => { data.aborts++; fail(new Error("Subagent run aborted")); },
@@ -104,6 +110,29 @@ test("接管只上锁；模型控制被拒绝，用户输入不改写模型运�
   assert.equal(notices.length, 1);
   assert.equal(notices[0].kind === "update" && notices[0].recipient, "/root");
   assert.equal(notices[0].thread.takeover, undefined);
+});
+
+test("追加消息遇到收尾拒收时，等待落定并在同一会话恢复，不丢用户来源", async (t) => {
+  const f = fixture(t);
+  await f.model.spawn(task);
+  await tick();
+  const driver = f.drivers.get(task.path)!;
+  driver.rejectFollowUp = true;
+  let sent = false;
+  const sending = f.user.steer(task.path, "收尾期间的追加消息", undefined, "followUp")
+    .then(() => { sent = true; });
+  await tick();
+  assert.equal(sent, false);
+  assert.deepEqual(driver.inputs, []);
+  driver.finish();
+  await sending;
+  await tick();
+  assert.equal(f.drivers.get(task.path), driver);
+  assert.deepEqual(driver.prompts, [task.task, "收尾期间的追加消息"]);
+  driver.finish();
+  await f.model.wait(task.path);
+  const settled = f.events.filter((event) => event.kind === "settled");
+  assert.deepEqual(settled.map((event) => event.origin), ["model", "user"]);
 });
 
 test("模型停止祖先须原子检查全部接管后代，用户停止保持原 targets", async (t) => {

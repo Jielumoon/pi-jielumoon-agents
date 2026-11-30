@@ -13,8 +13,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
  *    persistence it writes (see {@link ChecklistMetaMirror}).
  */
 
-export const CHECKLIST_PACKAGE = "pi-checklist";
-export const CHECKLIST_MIN_MAJOR = 3;
+const CHECKLIST_PACKAGE = "pi-checklist";
+const CHECKLIST_MIN_MAJOR = 3;
 export const CHECKLIST_TOOL_NAMES = [
   "checklist_create",
   "checklist_read",
@@ -226,5 +226,10 @@ export function checklistGuidance(mode: "opportunistic" | "orchestration"): stri
       ? "As /root in orchestration mode you MUST use checklist_create, checklist_read and checklist_update to plan, track and report orchestration work: create a task for every delegated unit and keep statuses current."
       : "When you track work with checklist_create, checklist_read or checklist_update, you may also label delegated tasks by agent. Using the checklist is optional in opportunistic mode.",
     tagging,
+    ...(mode === "orchestration"
+      ? [
+          "For tasks needing an expanded plan, set meta.plan to the path of one local .txt or .md file; the assigned agent can read it if needed.",
+        ]
+      : []),
   ].join("\n");
 }

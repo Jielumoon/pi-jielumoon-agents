@@ -13,6 +13,250 @@ Generated from version tags and merged GitHub pull requests. Do not edit this fi
 
 **Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v0.30.0...v1.0.0
 
+### [v1.16.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.16.0) — Minor release (2026-11-29)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.16.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: always-on completion recaps, retire the finalRecap setting by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/108
+* feat: let agent_pause and agent_stop request a root wake by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/109
+* fix: harden wakeParent async lifecycle by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/110
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.15.0...v1.16.0
+
+### [v1.15.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.15.0) — Minor release (2026-11-29)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.15.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: add compact history for forked agents by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/106
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.14.0...v1.15.0
+
+### [v1.14.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.14.0) — Minor release (2026-11-29)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.14.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* fix: distinguish child tasks from inherited history by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/103
+* fix: speed up braille loader animation by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/104
+* feat: add checklist plan path guidance by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/105
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.13.3...v1.14.0
+
+### [v1.13.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.13.0) — Minor release (2026-11-24)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.13.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: make subagent extension allowlists portable by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/98
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.12.0...v1.13.0
+
+#### [v1.13.3](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.13.3) — Patch release (2026-11-28)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.13.3 -->
+
+##### What's Changed
+###### Merged pull requests
+* feat: show installed agents at startup by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/102
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.13.2...v1.13.3
+
+#### [v1.13.2](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.13.2) — Patch release (2026-11-27)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+##### What's Changed
+###### Merged pull requests
+* fix: pass session id to housekeeping completions (opencode-go MissingSessionID) by @ssk090 in https://github.com/championswimmer/pi-subagent-manager/pull/99
+
+##### New Contributors
+* @ssk090 made their first contribution in https://github.com/championswimmer/pi-subagent-manager/pull/99
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.13.1...v1.13.2
+
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.13.2 -->
+
+##### What's Changed
+###### Merged pull requests
+* fix: pass session id to housekeeping completions (opencode-go MissingSessionID) by @ssk090 in https://github.com/championswimmer/pi-subagent-manager/pull/99
+
+##### New Contributors
+* @ssk090 made their first contribution in https://github.com/championswimmer/pi-subagent-manager/pull/99
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.13.1...v1.13.2
+
+#### [v1.13.1](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.13.1) — Patch release (2026-11-26)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.13.1 -->
+
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.13.0...v1.13.1
+
+### [v1.12.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.12.0) — Minor release (2026-11-23)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.12.0 -->
+
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.11.0...v1.12.0
+
+### [v1.11.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.11.0) — Minor release (2026-11-23)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.11.0 -->
+
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.10.0...v1.11.0
+
+### [v1.10.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.10.0) — Minor release (2026-11-22)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.10.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: refresh bundled agent model suggestions by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/97
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.9.0...v1.10.0
+
+### [v1.9.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.9.0) — Minor release (2026-11-15)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.9.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: inherit context pruning state in subagents by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/94
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.8.0...v1.9.0
+
+### [v1.8.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.8.0) — Minor release (2026-11-14)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.8.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: route bounded coding and routine ops to tasker by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/93
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.7.1...v1.8.0
+
+### [v1.7.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.7.0) — Minor release (2026-11-06)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.7.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* fix: treat empty scoped model list as unrestricted by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/89
+* fix: retain subagent output after context compaction by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/90
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.6.1...v1.7.0
+
+#### [v1.7.1](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.7.1) — Patch release (2026-11-13)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.7.1 -->
+
+##### What's Changed
+###### Merged pull requests
+* feat: promote footer and loader settings out of labs by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/92
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.7.0...v1.7.1
+
+### [v1.6.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.6.0) — Minor release (2026-11-04)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.6.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: refresh bundled agent model suggestions and researcher effort by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/87
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.5.0...v1.6.0
+
+#### [v1.6.1](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.6.1) — Patch release (2026-11-04)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.6.1 -->
+
+##### What's Changed
+###### Merged pull requests
+* fix: expand bundled agent model suggestions with verified identifiers by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/88
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.6.0...v1.6.1
+
+### [v1.5.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.5.0) — Minor release (2026-11-02)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.5.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: default tool filtering to all except blocked by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/85
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.4.1...v1.5.0
+
+### [v1.4.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.4.0) — Minor release (2026-10-31)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.4.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* feat: clarify optional delegation and maximum-depth guidance by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/81
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.3.1...v1.4.0
+
+#### [v1.4.1](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.4.1) — Patch release (2026-11-02)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.4.1 -->
+
+##### What's Changed
+###### Merged pull requests
+* fix: show npm package names in subagent extension picker by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/84
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.4.0...v1.4.1
+
+### [v1.3.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.3.0) — Minor release (2026-10-30)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.3.0 -->
+
+#### What's Changed
+##### Merged pull requests
+* fix: persist subagent registry changes as deltas by @msf in https://github.com/championswimmer/pi-subagent-manager/pull/78
+* fix: refresh cost footer during main-session activity by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/79
+
+#### New Contributors
+* @msf made their first contribution in https://github.com/championswimmer/pi-subagent-manager/pull/78
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.2.1...v1.3.0
+
+#### [v1.3.1](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.3.1) — Patch release (2026-10-31)
+
+<!-- Release notes generated using configuration in .github/release.yml at v1.3.1 -->
+
+##### What's Changed
+###### Merged pull requests
+* fix: show extension folder names in subagent selector by @championswimmer in https://github.com/championswimmer/pi-subagent-manager/pull/80
+
+
+**Full Changelog**: https://github.com/championswimmer/pi-subagent-manager/compare/v1.3.0...v1.3.1
+
 ### [v1.2.0](https://github.com/championswimmer/pi-subagent-manager/releases/tag/v1.2.0) — Minor release (2026-10-27)
 
 <!-- Release notes generated using configuration in .github/release.yml at v1.2.0 -->

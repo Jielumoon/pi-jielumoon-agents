@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { ConfigStore } from "../src/prefs/config.ts";
@@ -142,7 +150,7 @@ async function run(
   };
 }
 
-test("[lab] Loader style previews all families and states together, and saves every selection", async (t) => {
+test("Loader style previews all families and states together, and saves every selection", async (t) => {
   for (const loaderStyle of LOADER_STYLES) {
     const result = await run(t, ["loaderStyle", loaderStyle, "save"], {
       settings: { ...DEFAULT_MANAGER_SETTINGS, nerdFontIcons: true },
@@ -150,15 +158,15 @@ test("[lab] Loader style previews all families and states together, and saves ev
     const chooser = result.menus[1]!;
     assert.equal(
       result.menus[0]!.rows.find((row) => row.id === "loaderStyle")!.label,
-      "[lab] Loader style",
+      "Loader style",
     );
     assert.equal(result.value(0, "loaderStyle"), "Circle");
-    assert.equal(chooser.title, "[lab] Loader style");
+    assert.equal(chooser.title, "Loader style");
     assert.deepEqual(
       chooser.rows.map((row) => row.id),
       [...LOADER_STYLES],
     );
-    const preview = result.renders.find((lines) => lines[0]?.includes("[lab] Loader style"))!;
+    const preview = result.renders.find((lines) => lines[0]?.includes("Loader style"))!;
     assert.ok(preview, "loader picker rendered");
     const text = stripTerminalSequences(preview.join("\n"));
     for (const row of chooser.rows) {
@@ -179,7 +187,7 @@ test("[lab] Loader style previews all families and states together, and saves ev
   }
 });
 
-test("[lab] Loader style cancel, restore-defaults and narrow layouts preserve draft semantics", async (t) => {
+test("Loader style cancel, restore-defaults and narrow layouts preserve draft semantics", async (t) => {
   const cancelled = await run(t, ["loaderStyle", "braille", "cancel"]);
   assert.equal(cancelled.applied, 0);
   assert.equal(existsSync(cancelled.userFile), false);
@@ -210,14 +218,12 @@ test("lab labels remain in the name column with saved dots between name and valu
     global: { nerdFontIcons: true },
     project: { nerdFontIcons: false },
   });
-  for (const id of [
-    "costDisplay",
-    "nerdFontIcons",
-    "loaderStyle",
-    "subagentExtensions",
-    "checklistIntegration",
-    "finalRecap",
-  ]) {
+  const ids = result.menus[0]!.rows.map((row) => row.id);
+  for (const id of ["costDisplay", "loaderStyle"]) {
+    assert.ok(ids.indexOf(id) < ids.indexOf("housekeeping"), `${id} precedes lab settings`);
+    assert.doesNotMatch(result.menus[0]!.rows.find((row) => row.id === id)!.label, /^\[lab\]/);
+  }
+  for (const id of ["nerdFontIcons", "subagentExtensions", "checklistIntegration"]) {
     const row = result.menus[0]!.rows.find((row) => row.id === id)!;
     assert.match(row.label, /^\[lab\] /);
     assert.equal(row.renderLabel, undefined, "lab label is not stripped by a formatter");
@@ -492,7 +498,7 @@ test("restore defaults deletes the chosen scope's file and resets the draft", as
   assert.equal(result.applied, 1);
   assert.equal(result.value(2, "modelSelection"), "Pick First (scoped)");
   assert.equal(result.value(2, "subagentMode"), "Opportunistic");
-  assert.equal(result.value(2, "toolFiltering"), "Allowed (except blocked)");
+  assert.equal(result.value(2, "toolFiltering"), "All except blocked");
   assert.deepEqual(result.loaded.settings, DEFAULT_MANAGER_SETTINGS);
   assert.equal(existsSync(result.userFile), false, "file is deleted, not rewritten");
   assert.match(
@@ -930,7 +936,7 @@ test("Footer aggregate provenance covers all three settings while the submenu ma
   );
   assert.equal(
     result.menus[0]!.rows.find((row) => row.id === "costDisplay")!.label,
-    "[lab] Footer display",
+    "Footer display",
   );
   assert.equal(savedIndicators(result.menus[1]!, "location"), "<accent>●</accent>  ");
   assert.equal(savedIndicators(result.menus[1]!, "value"), "<accent>●</accent>  ");
@@ -1000,7 +1006,7 @@ test("Tool Filtering saves every mode", async (t) => {
     const result = await run(t, ["toolFiltering", mode, "save"]);
     const field = result.menus[0]!.rows.find((row) => row.id === "toolFiltering")!;
     assert.equal(field.label, "Tool Filtering");
-    assert.equal(field.value, "Allowed (except blocked)");
+    assert.equal(field.value, "All except blocked");
     const chooser = result.menus[1]!;
     assert.equal(chooser.title, "Tool Filtering");
     assert.deepEqual(
@@ -1032,26 +1038,23 @@ test("Tool Filtering selection and chooser cancellation remain draft-only", asyn
   assert.deepEqual(canceled.loaded.settings, DEFAULT_MANAGER_SETTINGS);
 
   const escaped = await run(t, ["toolFiltering", undefined, "save"]);
-  assert.equal(escaped.value(2, "toolFiltering"), "Allowed (except blocked)");
+  assert.equal(escaped.value(2, "toolFiltering"), "All except blocked");
   assert.doesNotMatch(escaped.menus[2]!.title, /unsaved/);
-  assert.equal(escaped.loaded.settings.toolFiltering, "allowed");
+  assert.equal(escaped.loaded.settings.toolFiltering, "all-except-blocked");
 });
 
 test("Tool Filtering saves to a trusted project and restores defaults without saving on cancel", async (t) => {
-  const saved = await run(t, ["scope", "confirm", "toolFiltering", "all-except-blocked", "save"], {
+  const saved = await run(t, ["scope", "confirm", "toolFiltering", "allowed", "save"], {
     trusted: true,
   });
   assert.equal(saved.applied, 1);
-  assert.equal(saved.loaded.settings.toolFiltering, "all-except-blocked");
-  assert.equal(
-    JSON.parse(readFileSync(saved.projectFile, "utf8")).toolFiltering,
-    "all-except-blocked",
-  );
+  assert.equal(saved.loaded.settings.toolFiltering, "allowed");
+  assert.equal(JSON.parse(readFileSync(saved.projectFile, "utf8")).toolFiltering, "allowed");
   assert.equal(existsSync(saved.userFile), false);
 
   const restored = await run(t, ["toolFiltering", "all", "defaults", "user", "cancel"]);
   assert.equal(restored.value(2, "toolFiltering"), "All");
-  assert.equal(restored.value(4, "toolFiltering"), "Allowed (except blocked)");
+  assert.equal(restored.value(4, "toolFiltering"), "All except blocked");
   assert.doesNotMatch(restored.menus[4]!.title, /unsaved/);
   assert.equal(restored.applied, 1);
   assert.equal(existsSync(restored.userFile), false);
@@ -1144,52 +1147,13 @@ for (const width of [32, 80]) {
   });
 }
 
-test("[lab] Final Recap toggles and saves to both scopes", async (t) => {
-  const enabled = await run(t, ["finalRecap", "save"]);
-  const field = enabled.menus[0]!.rows.find((row) => row.id === "finalRecap")!;
-  assert.equal(field.label, "[lab] Final Recap");
-  assert.equal(field.value, "Off");
-  assert.equal(enabled.value(1, "finalRecap"), "On");
-  assert.match(enabled.menus[1]!.title, /unsaved/);
-  assert.equal(enabled.applied, 1);
-  assert.equal(enabled.loaded.settings.finalRecap, true);
-  assert.equal(JSON.parse(readFileSync(enabled.userFile, "utf8")).finalRecap, true);
-
-  const disabled = await run(t, ["finalRecap", "save"], {
-    global: { finalRecap: true },
-    project: {},
-    trusted: true,
-  });
-  assert.equal(disabled.value(1, "finalRecap"), "Off");
-  assert.equal(disabled.loaded.settings.finalRecap, false);
-  assert.equal(disabled.applied, 1);
-  assert.equal(JSON.parse(readFileSync(disabled.projectFile, "utf8")).finalRecap, false);
-  assert.deepEqual(JSON.parse(readFileSync(disabled.userFile, "utf8")), { finalRecap: true });
+test("settings do not expose a Final Recap toggle", async (t) => {
+  const result = await run(t, ["cancel"]);
+  assert.equal(
+    result.menus[0]!.rows.some((row) => row.id === "finalRecap"),
+    false,
+  );
 });
-
-test("[lab] Final Recap cancellation, toggle reversal and restore-defaults keep it opt-in", async (t) => {
-  const cancelled = await run(t, ["finalRecap", "cancel"]);
-  assert.equal(cancelled.applied, 0);
-  assert.equal(existsSync(cancelled.userFile), false);
-  assert.equal(cancelled.loaded.settings.finalRecap, false);
-  const reverted = await run(t, ["finalRecap", "finalRecap", "save"]);
-  assert.doesNotMatch(reverted.menus[2]!.title, /unsaved/);
-  assert.equal(reverted.loaded.settings.finalRecap, false);
-  const restored = await run(t, ["defaults", "user", "cancel"], {
-    settings: { ...DEFAULT_MANAGER_SETTINGS, finalRecap: true },
-  });
-  assert.equal(restored.value(2, "finalRecap"), "Off");
-  assert.equal(restored.loaded.settings.finalRecap, false);
-});
-
-for (const width of [32, 80]) {
-  test(`[lab] Final Recap renders a bordered settings frame at width ${width}`, async (t) => {
-    const result = await run(t, ["finalRecap", "cancel"], { width });
-    assert.ok(result.renders.every((lines) => lines[0]!.includes("Agents settings")));
-    assert.equal(result.value(1, "finalRecap"), "On");
-  });
-}
-
 
 test("组件风格可保存，取消保留原值，恢复默认使用 jielumoon", async (t) => {
   const saved = await run(t, ["widgetStyle", "default", "save"]);
@@ -1210,9 +1174,9 @@ test("Footer display opens a submenu and saves all three locations with integrat
     const result = await run(t, ["costDisplay", "location", mode, "back", "save"]);
     assert.equal(
       result.menus[0]!.rows.find((row) => row.id === "costDisplay")!.label,
-      "[lab] Footer display",
+      "Footer display",
     );
-    assert.equal(result.menus[1]!.title, "[lab] Footer display");
+    assert.equal(result.menus[1]!.title, "Footer display");
     assert.deepEqual(
       result.menus[1]!.rows.map((row) => row.id),
       ["location", "value", "icon", "back"],
@@ -1338,10 +1302,10 @@ test("Footer submenu and pickers fit narrow terminals and save to project scope"
 });
 
 test("[lab] Subagent extensions chooses files, saves, cancels and handles empty/narrow views", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "pi-extension-picker-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-extension-picker-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const file = join(root, "extensions", "one.ts");
-  const second = join(root, "extensions", "two.ts");
+  const file = "$PI_CODING_AGENT_DIR/extensions/one.ts";
+  const second = "$PI_CODING_AGENT_DIR/extensions/two.ts";
   const enabled = await run(t, ["subagentExtensions", file, "back", "save"], {
     root,
     extensions: ["one.ts", "two.ts"],
@@ -1361,6 +1325,15 @@ test("[lab] Subagent extensions chooses files, saves, cancels and handles empty/
     settings: { ...DEFAULT_MANAGER_SETTINGS, subagentExtensions: true },
   });
   assert.deepEqual(legacyAll.loaded.settings.subagentExtensions, [file, second]);
+  const migrated = await run(t, ["subagentExtensions", "back", "save"], {
+    root,
+    settings: {
+      ...DEFAULT_MANAGER_SETTINGS,
+      subagentExtensions: [join(root, "extensions", "one.ts")],
+    },
+  });
+  assert.equal(migrated.menus[1]!.rows.find((row) => row.id === file)!.value, "On");
+  assert.deepEqual(migrated.loaded.settings.subagentExtensions, [file]);
   const legacy = await run(t, ["subagentExtensions", file, undefined, "save"], {
     root,
     settings: { ...DEFAULT_MANAGER_SETTINGS, subagentExtensions: true },
@@ -1383,7 +1356,7 @@ test("[lab] Subagent extensions chooses files, saves, cancels and handles empty/
   }
 });
 test("extension chooser lists auto-discovered files from custom agentDir and only trusted project files", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "pi-auto-extension-picker-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-auto-extension-picker-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const agentDir = join(root, "custom-agent-dir");
   const userFiles = ["standalone.ts", "standalone.js", "nested/index.ts"].map((file) =>
@@ -1397,7 +1370,10 @@ test("extension chooser lists auto-discovered files from custom agentDir and onl
     writeFileSync(file, "export default function() {}");
   }
   // No settings.json or package manifest is needed for these extensions.
-  const userFile = userFiles[0]!;
+  const userIds = ["standalone.ts", "standalone.js", "nested/index.ts"].map(
+    (file) => `$PI_CODING_AGENT_DIR/extensions/${file}`,
+  );
+  const userFile = userIds[0]!;
   const untrusted = await run(t, ["subagentExtensions", userFile, "back", "save"], {
     root,
     agentDir,
@@ -1406,10 +1382,11 @@ test("extension chooser lists auto-discovered files from custom agentDir and onl
     untrusted.menus[1]!.rows.filter((row) => row.id !== "back")
       .map((row) => row.id)
       .sort(),
-    [...userFiles].sort(),
+    [...userIds].sort(),
   );
   assert.deepEqual(untrusted.loaded.settings.subagentExtensions, [userFile]);
-  const projectFile = projectFiles[0]!;
+  const projectIds = projectFiles.map((file) => relative(root, file));
+  const projectFile = projectIds[0]!;
   const trusted = await run(t, ["subagentExtensions", projectFile, "back", "save"], {
     root,
     agentDir,
@@ -1419,9 +1396,21 @@ test("extension chooser lists auto-discovered files from custom agentDir and onl
     trusted.menus[1]!.rows.filter((row) => row.id !== "back")
       .map((row) => row.id)
       .sort(),
-    [...userFiles, ...projectFiles].sort(),
+    [...userIds, ...projectIds].sort(),
   );
   assert.deepEqual(trusted.loaded.settings.subagentExtensions, [userFile, projectFile].sort());
+  // Directory entry points use their folder names; standalone extensions keep their filenames.
+  for (const file of [...userIds, ...projectIds]) {
+    const row = trusted.menus[1]!.rows.find((row) => row.id === file)!;
+    const selected = file === userFile;
+    const name = file.includes("nested/index.") || file.includes(join("nested", "index."))
+      ? "nested"
+      : file.endsWith(".js")
+        ? "standalone.js"
+        : "standalone.ts";
+    assert.equal(row.label, `${selected ? "[x]" : "[ ]"} ${name}`);
+    assert.equal(row.help!.split("\n")[0], file);
+  }
 });
 test("Nerd Fonts off filters loader previews, uses ASCII fallback, and saves non-Nerd selections", async (t) => {
   const styles = ["braille", "ascii", "ascii-star", "ascii-pulse"] as const;
@@ -1541,7 +1530,7 @@ test("[lab] Saved-On checklist integration shows inactive when unavailable and c
   assert.equal(off.loaded.settings.checklistIntegration, false);
   assert.equal(off.applied, 1);
   // Saving other changes does not disturb a stored On that is merely inactive.
-  const keep = await run(t, ["finalRecap", "save"], {
+  const keep = await run(t, ["nerdFontIcons", "save"], {
     settings,
     global: settings,
     checklistStatus: UNAVAILABLE(),
@@ -1591,4 +1580,21 @@ test("[lab] Checklist integration status errors fail closed and defaults restore
     checklistStatus: ELIGIBLE,
   });
   assert.equal(defaults.loaded.settings.checklistIntegration, false);
+});
+
+test("[lab] Fork history toggles independently and persists", async (t) => {
+  const enabled = await run(t, ["forkHistorySummaries", "save"]);
+  const field = enabled.menus[0]!.rows.find((row) => row.id === "forkHistorySummaries")!;
+  assert.equal(field.label, "[lab] Fork history summaries");
+  assert.equal(field.value, "Off");
+  assert.match(field.help!, /same housekeeping lines as subagent live labels/);
+  assert.match(field.help!, /even if live-label display is off/);
+  assert.match(field.help!, /background housekeeping calls for the main agent/);
+  assert.equal(enabled.value(1, "forkHistorySummaries"), "On");
+  assert.equal(enabled.loaded.settings.forkHistorySummaries, true);
+  assert.equal(enabled.loaded.settings.housekeepingEnabled, false);
+  assert.equal(JSON.parse(readFileSync(enabled.userFile, "utf8")).forkHistorySummaries, true);
+  const cancelled = await run(t, ["forkHistorySummaries", "cancel"]);
+  assert.equal(cancelled.applied, 0);
+  assert.equal(existsSync(cancelled.userFile), false);
 });

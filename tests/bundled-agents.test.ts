@@ -128,23 +128,43 @@ test("researcher is non-delegating; tasker stays cheap-first", (t) => {
     "agent_update",
     "agent_pause",
   ]);
-  assert.equal(researcher.thinkingLevel, "high");
+  assert.equal(researcher.thinkingLevel, "medium");
   assert.deepEqual(store.get("architect").modelSuggestions, [
-    "opus-5.5",
-    "gpt-6-astra",
-    "fable-5.1",
-    "kimi-k3",
+    "gemini-4-neon",
+    "claude-opus-5.5",
+    "claude-fable-5.2",
+    "gpt-6.2-astra",
   ]);
   assert.deepEqual(researcher.modelSuggestions, [
-    "gemini-4-argon",
-    "gpt-5.6-sol",
-    "muse-spark-1.3",
-    "sonnet-5.5",
+    "claude-sonnet-5.5",
+    "gpt-6.1-terra",
+    "gemini-4-hydrogen",
   ]);
-  assert.ok(store.get("writer").modelSuggestions?.includes("gemini-4-argon"));
+  assert.deepEqual(store.get("writer").modelSuggestions, ["gemini-4-carbon", "claude-opus-5.5"]);
+  assert.ok(store.get("reviewer").modelSuggestions?.includes("gemini-4-argon"));
   assert.equal(store.get("tasker").thinkingLevel, "low");
-  assert.equal(store.get("tasker").modelSuggestions?.[0], "gpt-6-luna");
-  assert.ok(!store.get("tasker").modelSuggestions?.includes("sonnet-5.5"));
+  assert.deepEqual(store.get("tasker").modelSuggestions, [
+    "gpt-6-luna",
+    "haiku-5.5",
+    "deepseek-v4.1-flash-1017",
+  ]);
+  assert.equal(store.get("coder").thinkingLevel, "high");
+  assert.deepEqual(store.get("coder").modelSuggestions, [
+    "gemini-4-hydrogen",
+    "gpt-6.2-sol",
+    "claude-sonnet-5.5",
+  ]);
+});
+
+test("bundled routing distinguishes bounded tasks from complex implementation", (t) => {
+  const store = new ConfigStore(fixture(t));
+  const tasker = store.get("tasker");
+  for (const term of [/coding/i, /script/i, /SQL/i, /database/i, /git/i]) {
+    assert.match(tasker.description, term);
+    assert.match(tasker.systemPrompt, term);
+  }
+  assert.match(store.get("coder").description, /complex or long-running/i);
+  assert.match(store.get("architect").systemPrompt, /bounded coding.*tasker/i);
 });
 
 test("a missing bundled directory disables packaged defaults without dropping user agents", (t) => {

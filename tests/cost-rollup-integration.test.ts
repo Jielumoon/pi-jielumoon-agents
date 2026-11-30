@@ -12,7 +12,7 @@ import {
 import { COST_ENTRY, CostLedger, type CostRecord } from "../src/orch/cost-ledger.ts";
 import type { ThreadView } from "../src/types.ts";
 import { createDialogDriver } from "./helpers/dialogDriver.ts";
-import { registry, withOfflineHarness } from "./helpers/integrationHarness.ts";
+import { REGISTRY_ENTRY, registry, withOfflineHarness } from "./helpers/integrationHarness.ts";
 
 const worker =
   "---\nname: worker\ndescription: Cost accounting worker\ntools:\n  allow: [agent_pause, agent_update]\n---\nPerform the assigned work.\n";
@@ -171,6 +171,11 @@ test(
           records(restored).map((record) => record.totalUsd),
           [0.5, 0.8],
         );
+        // Steering a retained agent starts detached work, which requests a recap.
+        for (let i = 0; i < 100 && (rootCalls < 3 || !session.isIdle); i++)
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(rootCalls, 3, "resumed detached completion wakes the parent once");
+        assert.equal(session.isIdle, true);
         await reloadSettings(session);
         await close(session);
         restored = SessionManager.open(file);
@@ -194,7 +199,7 @@ test(
         approximately(replacement.costUsd, 0.2);
         approximately(total(restored), 1);
         assert.equal(records(restored).length, 3);
-        assert.equal(rootCalls, 2, "foreground settlement does not wake the parent");
+        assert.equal(rootCalls, 3, "foreground settlement does not wake the parent");
         assert.deepEqual(errors, []);
       },
     );
@@ -253,6 +258,61 @@ test(
     );
   },
 );
+
+for (const legacy of [false, true]) {
+  test(`${legacy ? "旧格式" : "当前格式"}回退旧分支后继续运行，只增加新费用且恢复不重复入账`, { timeout: 20000 }, async () => {
+    const costs = [legacy ? 0 : 0.5, 0.5, 0.2];
+    await withOfflineHarness(
+      {
+        agentFiles: { worker },
+        onRequest(request) {
+          if (!request.path) return answer(0, "父会话已初始化");
+          assert.equal(request.path, "/root/worker");
+          return answer(costs[request.pathCall - 1]!);
+        },
+      },
+      async ({ cwd, open, close, tool, errors }) => {
+        const root = SessionManager.create(cwd);
+        let session = await open(root);
+        await session.prompt("初始化父会话，确保账本可以落盘");
+        const first = await tool<ThreadView>(session, "agent_spawn", {
+          path: "worker", type: "worker", task: "首次运行",
+        });
+        let checkpoint = root.getLeafId()!;
+        if (legacy) {
+          await close(session);
+          const saved = structuredClone(registry(root));
+          delete saved.threads[0]!.view.costId;
+          saved.threads[0]!.view.costUsd = 0.5;
+          root.appendCustomEntry(REGISTRY_ENTRY, saved);
+          checkpoint = root.getLeafId()!;
+          session = await open(root);
+        }
+        await tool(session, "agent_steer", { path: "worker", message: "继续" });
+        await tool(session, "agent_wait", { path: "worker" });
+        approximately(total(root), 1);
+
+        assert.equal((await session.navigateTree(checkpoint, { summarize: false })).cancelled, false);
+        await tool(session, "agent_steer", { path: "worker", message: "从旧分支继续" });
+        const resumed = await tool<ThreadView>(session, "agent_wait", { path: "worker" });
+        assert.equal(resumed.costId, legacy ? `legacy:${first.sessionFile}` : first.costId);
+        approximately(resumed.costUsd, 1.2);
+        approximately(total(root), 1.2);
+        assert.deepEqual(records(root).map((record) => record.totalUsd), [0.5, 1, 1.2]);
+
+        await reloadSettings(session);
+        approximately(total(root), 1.2);
+        assert.equal(records(root).length, 3);
+        await close(session);
+        const reopened = SessionManager.open(root.getSessionFile()!);
+        await open(reopened);
+        approximately(total(reopened), 1.2);
+        assert.equal(records(reopened).length, 3);
+        assert.deepEqual(errors, []);
+      },
+    );
+  });
+}
 
 test(
   "paused and failed subagent settlements retain their costs without repeating earlier runs",

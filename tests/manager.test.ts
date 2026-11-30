@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { ThreadManager } from "../src/orch/manager.ts";
+import { DEFAULT_MANAGER_SETTINGS } from "../src/prefs/settings.ts";
 import { TranscriptChannel } from "../src/orch/transcript.ts";
 import type {
   AgentDriver,
@@ -22,6 +23,165 @@ const user = (text: string): AgentMessage => ({
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const workerType: AgentType = { name: "worker", description: "test", systemPrompt: "child prompt" };
+
+test("pruner metadata follows the lexical snapshot and is isolated across descendants", async () => {
+  const rootEntries = [
+    { customType: "context-prune-index", data: { toolCalls: [{ id: "root" }] } },
+  ];
+  const { manager, drivers } = fixture({ rootContextEntries: () => rootEntries });
+  try {
+    await manager.spawn("/root", {
+      path: "/root/parent",
+      type: "worker",
+      task: "work",
+      wait: false,
+    });
+    await tick();
+    const parent = drivers.get("/root/parent")!;
+    assert.deepEqual(parent.options.inheritedContextEntries, rootEntries);
+    const childEntries = structuredClone(rootEntries);
+    childEntries.push({
+      customType: "context-prune-index",
+      data: { toolCalls: [{ id: "child" }] },
+    });
+    parent.driver.contextEntries = () => childEntries;
+    await manager.spawn("/root/parent", {
+      path: "/root/parent/child",
+      type: "worker",
+      task: "work",
+      wait: false,
+    });
+    childEntries[0]!.data.toolCalls[0]!.id = "mutated";
+    await tick();
+    const inherited = drivers.get("/root/parent/child")!.options.inheritedContextEntries!;
+    assert.equal((inherited[0]!.data as (typeof rootEntries)[0]["data"]).toolCalls[0]!.id, "root");
+    assert.equal(inherited.length, 2);
+    assert.equal(rootEntries.length, 1);
+    await manager.spawn("/root", {
+      path: "/independent",
+      type: "worker",
+      task: "work",
+      wait: false,
+    });
+    await tick();
+    assert.deepEqual(drivers.get("/independent")!.options.inheritedContextEntries, []);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("compact forks use frozen lexical journals, never transcript or prune metadata", async () => {
+  const rootHistory = {
+    version: 1 as const,
+    observations: [{ path: "/root", run: 1, at: 1, text: "Reading files" }],
+    omitted: 0,
+  };
+  const { manager, drivers } = fixture({
+    forkHistorySummaries: true,
+    rootHistory: () => rootHistory,
+    rootContextEntries: () => [{ customType: "context-prune-index", data: "secret" }],
+  });
+  try {
+    await manager.spawn("/root", {
+      path: "/root/parent",
+      type: "worker",
+      task: "work",
+      wait: false,
+    });
+    rootHistory.observations.push({ path: "/root", run: 1, at: 2, text: "Later work" });
+    await tick();
+    const parent = drivers.get("/root/parent")!;
+    assert.equal(parent.options.inherited.length, 1);
+    assert.match(JSON.stringify(parent.options.inherited), /Reading files/);
+    assert.doesNotMatch(JSON.stringify(parent.options.inherited), /root context|Later work/);
+    assert.deepEqual(
+      parent.options.inheritedContextEntries?.map((entry) => entry.customType),
+      ["subagent-history-capsule"],
+    );
+    const inherited = parent.options.inheritedContextEntries![0]!.data as typeof rootHistory;
+    parent.driver.history = () => ({
+      ...inherited,
+      observations: [
+        ...inherited.observations,
+        { path: "/root/parent", run: 1, at: 3, text: "Editing files" },
+      ],
+    });
+    parent.messages.push(user("raw parent secret"));
+    await manager.spawn("/root/parent", {
+      path: "/root/parent/child",
+      type: "worker",
+      task: "work",
+      wait: false,
+    });
+    await manager.spawn("/root", { path: "/fresh", type: "worker", task: "work", wait: false });
+    await tick();
+    const nested = drivers.get("/root/parent/child")!.options;
+    assert.match(JSON.stringify(nested.inherited), /Reading files/);
+    assert.match(JSON.stringify(nested.inherited), /Editing files/);
+    assert.doesNotMatch(JSON.stringify(nested.inherited), /raw parent secret|Later work/);
+    assert.deepEqual(
+      nested.inheritedContextEntries?.map((entry) => entry.customType),
+      ["subagent-history-capsule"],
+    );
+    assert.deepEqual(drivers.get("/fresh")!.options.inherited, []);
+    assert.deepEqual(drivers.get("/fresh")!.options.inheritedContextEntries, []);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("accepted sampled activity journals without requiring a live display label", async () => {
+  let sample: import("../src/types.ts").ThreadActivity | undefined;
+  const { manager, drivers } = fixture({
+    forkHistorySummaries: true,
+    housekeepingEnabled: false,
+    onActivity: (activity) => {
+      sample = activity;
+    },
+  });
+  try {
+    await manager.spawn("/root", { path: "worker", type: "worker", task: "work", wait: false });
+    await tick();
+    const worker = drivers.get("/root/worker")!;
+    const appended: unknown[] = [];
+    worker.driver.historyAnchor = () => "anchor";
+    worker.driver.appendHistory = (observation, anchor) => {
+      appended.push({ observation, anchor });
+      return true;
+    };
+    worker.options.onEvent({ kind: "activity", text: "Reading" });
+    assert.ok(sample);
+    assert.equal(manager.setSummary(sample.path, sample.run, "Reading notes", sample), true);
+    assert.deepEqual(appended, [
+      {
+        observation: { path: sample.path, run: sample.run, at: sample.at, text: "Reading notes" },
+        anchor: "anchor",
+      },
+    ]);
+    assert.equal(manager.get("/root/worker").summary, undefined);
+    assert.equal(manager.setSummary(sample.path, sample.run + 1, "Stale", sample), false);
+    assert.equal(appended.length, 1);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("driver delegation capability follows depth for nested and independent roots", async () => {
+  for (const rootPath of ["/root/task", "/task"]) {
+    const { manager, drivers } = fixture({ maxLevels: 3 });
+    try {
+      await manager.spawn("/root", { path: rootPath, type: "worker", task: "work", wait: false });
+      await tick();
+      assert.equal(drivers.get(rootPath)!.options.canSpawnChildren, true);
+      const childPath = `${rootPath}/child`;
+      await manager.spawn(rootPath, { path: childPath, type: "worker", task: "work", wait: false });
+      await tick();
+      assert.equal(drivers.get(childPath)!.options.canSpawnChildren, false);
+    } finally {
+      await manager.shutdown();
+    }
+  }
+});
 
 /** A driver whose prompt records the message and blocks until `release()`. */
 function gated(overrides: Partial<AgentDriver> = {}) {
@@ -75,6 +235,7 @@ function fixture(extra: Partial<ManagerOptions> = {}) {
       driver: AgentDriver;
       finish: () => void;
       steering: string[];
+      followUps: string[];
       messages: AgentMessage[];
       runs: string[];
       disposed: boolean;
@@ -94,6 +255,7 @@ function fixture(extra: Partial<ManagerOptions> = {}) {
         driver: {} as AgentDriver,
         finish: () => finish(),
         steering: [] as string[],
+        followUps: [] as string[],
         messages: structuredClone(options.inherited),
         runs: [] as string[],
         disposed: false,
@@ -111,7 +273,9 @@ function fixture(extra: Partial<ManagerOptions> = {}) {
           assert.ok(data.runs.length, "initial task must be prompted before steering");
           data.steering.push(message);
         },
-        followUp: async () => {},
+        followUp: async (message) => {
+          data.followUps.push(message);
+        },
         snapshot: () => data.messages,
         output: () => `answer: ${data.runs.at(-1)}`,
         abort: async () => {
@@ -276,10 +440,64 @@ test("nested child reopens its parent first; a failed parent open is retried lat
   await manager.shutdown();
 });
 
+test("lazy compact fork freezes policy before restored parent opens", async () => {
+  let openParent!: (driver: AgentDriver) => void;
+  const parent = gated({
+    sessionFile: "/tmp/saved-parent.jsonl",
+    snapshot: () => [user("raw parent secret")],
+    history: () => ({
+      version: 1,
+      observations: [{ path: "/root/parent", run: 1, at: 1, text: "Editing" }],
+      omitted: 0,
+    }),
+  });
+  const child = gated();
+  let childOptions: DriverOptions | undefined;
+  const { manager } = fixture({
+    forkHistorySummaries: true,
+    createDriver: async (options) => {
+      if (options.path === "/root/parent")
+        return new Promise<AgentDriver>((resolve) => {
+          openParent = resolve;
+        });
+      childOptions = options;
+      return child.driver;
+    },
+  });
+  manager.restore([saved("/root/parent", { sessionFile: "/tmp/saved-parent.jsonl" })]);
+  await manager.spawn("/root", {
+    path: "/root/parent/child",
+    type: "worker",
+    task: "work",
+    wait: false,
+  });
+  await tick();
+  assert.equal(
+    manager.saved().find((entry) => entry.view.path.endsWith("/child"))?.compactHistory,
+    true,
+  );
+  manager.setLimits({ ...DEFAULT_MANAGER_SETTINGS, forkHistorySummaries: false });
+  openParent(parent.driver);
+  await tick();
+  await tick();
+  assert.ok(childOptions);
+  assert.match(JSON.stringify(childOptions.inherited), /Editing/);
+  assert.doesNotMatch(JSON.stringify(childOptions.inherited), /raw parent secret/);
+  assert.deepEqual(
+    childOptions.inheritedContextEntries?.map((entry) => entry.customType),
+    ["subagent-history-capsule"],
+  );
+  await manager.shutdown();
+});
+
 test("restored nested child opens parent first but keeps its saved inherited snapshot", async () => {
   const order: string[] = [];
   const childInherited: AgentMessage[][] = [];
   const savedChildSnapshot = [user("saved child snapshot")];
+  const savedEntries = [
+    { customType: "context-prune-frontier", data: { lastAttemptedToolCallId: "old" } },
+  ];
+  const childEntries: unknown[] = [];
   const child = gated();
   const { manager } = fixture({
     createDriver: async (options) => {
@@ -287,17 +505,23 @@ test("restored nested child opens parent first but keeps its saved inherited sna
       if (options.path === "/root/parent")
         return gated({ prompt: async () => {}, snapshot: () => [user("live parent")] }).driver;
       childInherited.push(structuredClone(options.inherited));
+      childEntries.push(structuredClone(options.inheritedContextEntries));
       return child.driver;
     },
   });
   manager.restore([
     saved("/root/parent", { sessionFile: "/tmp/saved-parent.jsonl" }),
-    saved("/root/parent/child", {}, { inherited: savedChildSnapshot }),
+    saved(
+      "/root/parent/child",
+      {},
+      { inherited: savedChildSnapshot, inheritedContextEntries: savedEntries },
+    ),
   ]);
   await manager.steer("/root", "parent/child", "resume child");
   await tick();
   assert.deepEqual(order, ["/root/parent", "/root/parent/child"]);
   assert.deepEqual(childInherited, [savedChildSnapshot]);
+  assert.deepEqual(childEntries, [savedEntries]);
   child.release();
   assert.equal((await manager.wait("/root", "parent/child")).state, "completed");
   await manager.shutdown();
@@ -916,6 +1140,192 @@ test("child diagnostics are attributed to lexical parents and exposed in agent_s
     const nested = events.filter((e) => e.kind === "diagnostic").at(-1)!;
     assert.ok(nested.kind === "diagnostic");
     assert.equal(nested.recipient, "/root/worker");
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("wakeParent belongs only to the addressed active run and preserves its recipient", async () => {
+  const { manager, drivers, events } = fixture();
+  try {
+    await manager.spawn("/root", { path: "parent", type: "worker", task: "work", wait: false });
+    await tick();
+    await manager.spawn("/root/parent", {
+      path: "child",
+      type: "worker",
+      task: "work",
+      wait: false,
+    });
+    await tick();
+    manager.pause("/root/parent/child", "blocked", true);
+    drivers.get("/root/parent/child")!.finish();
+    await manager.wait("/root", "/root/parent/child");
+    const first = events.filter(
+      (event) => event.kind === "settled" && event.thread.path.endsWith("/child"),
+    );
+    assert.equal(first.length, 1);
+    assert.equal(first[0].kind === "settled" && first[0].wakeParent, true);
+    assert.equal(first[0].kind === "settled" && first[0].recipient, "/root/parent");
+    await manager.steer("/root/parent", "child", "resume");
+    await tick();
+    await manager.stop("/root", "parent", "model", true);
+    const settled = events.filter((event) => event.kind === "settled");
+    const child = settled.filter((event) => event.thread.path.endsWith("/child"));
+    assert.equal(child.length, 2);
+    assert.equal(child[1].kind === "settled" && child[1].wakeParent, undefined);
+    assert.ok(
+      settled.some(
+        (event) =>
+          event.kind === "settled" && event.thread.path === "/root/parent" && event.wakeParent,
+      ),
+    );
+    const count = settled.length;
+    await manager.stop("/root", "parent", "model", true);
+    assert.equal(events.filter((event) => event.kind === "settled").length, count);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("nested parent delivery uses follow-up only when requested and safely leaves busy work running", async () => {
+  const { manager, drivers } = fixture();
+  try {
+    await manager.spawn("/root", { path: "parent", type: "worker", task: "work", wait: false });
+    await tick();
+    const parent = drivers.get("/root/parent")!;
+    await manager.deliver("/root/parent", "ordinary child update");
+    assert.equal(parent.followUps.length, 0, "ordinary notifications never request a turn");
+    await manager.deliver("/root/parent", "child paused", true);
+    assert.equal(parent.runs.length, 1, "a busy parent is not raced or resumed as another run");
+    assert.equal(parent.followUps.length, 1, "the wake is queued as a safe follow-up");
+    assert.match(parent.followUps[0]!, /child paused/);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("父线程已接管或投递期间被接管时，子线程唤醒只落账，不排队模型跟进", async () => {
+  for (const acquireDuringDelivery of [false, true]) {
+    const { manager, drivers } = fixture();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      await manager.spawn("/root", { path: "parent", type: "worker", task: "work", wait: false });
+      await tick();
+      const parent = drivers.get("/root/parent")!;
+      const user = manager.scope("/root", { origin: "user" });
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => { entered = resolve; });
+      const sendUpdate = parent.driver.sendUpdate.bind(parent.driver);
+      parent.driver.sendUpdate = async (content) => {
+        await sendUpdate(content);
+        entered();
+        await gate;
+      };
+      if (!acquireDuringDelivery) user.acquireTakeover("parent");
+      const delivery = manager.deliver("/root/parent", "子线程等待父线程", true);
+      await started;
+      if (acquireDuringDelivery) user.acquireTakeover("parent");
+      release();
+      await delivery;
+      assert.deepEqual(parent.followUps, []);
+      const update = parent.messages.at(-1);
+      assert.ok(update?.role === "user");
+      assert.equal(update.content, "子线程等待父线程");
+      user.releaseTakeover("parent", { notify: false });
+      await manager.deliver("/root/parent", "接管结束后的新请求", true);
+      assert.equal(parent.followUps.length, 1);
+    } finally {
+      release();
+      await manager.shutdown();
+    }
+  }
+});
+
+test("nested wake revalidates parent run and stop intent after async update delivery", async () => {
+  for (const stale of ["paused", "stopped", "resumed"] as const) {
+    const { manager, drivers } = fixture();
+    try {
+      await manager.spawn("/root", { path: "parent", type: "worker", task: "work", wait: false });
+      await tick();
+      const parent = drivers.get("/root/parent")!;
+      let entered!: () => void;
+      let release!: () => void;
+      const updating = new Promise<void>((resolve) => (entered = resolve));
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      parent.driver.sendUpdate = async () => {
+        entered();
+        await gate;
+      };
+      const delivery = manager.deliver("/root/parent", "child settled", true);
+      await updating;
+      if (stale === "paused") manager.pause("/root/parent", "Needs input");
+      if (stale === "stopped") await manager.stop("/root", "parent");
+      else parent.finish();
+      await manager.wait("/root", "parent");
+      if (stale === "resumed") {
+        await manager.steer("/root", "parent", "new run");
+        await tick();
+      }
+      release();
+      await delivery;
+      assert.equal(parent.followUps.length, 0, `${stale} parent must reject the stale child wake`);
+    } finally {
+      await manager.shutdown();
+    }
+  }
+});
+
+test("nested wake never resumes an already-settled parent", async () => {
+  for (const state of ["paused", "stopped", "completed"] as const) {
+    const { manager, drivers } = fixture();
+    try {
+      await manager.spawn("/root", { path: "parent", type: "worker", task: "work", wait: false });
+      await tick();
+      const parent = drivers.get("/root/parent")!;
+      if (state === "paused") manager.pause("/root/parent", "Need input");
+      else if (state === "stopped") {
+        const stopping = manager.stop("/root", "parent");
+        parent.finish();
+        await stopping;
+      } else parent.finish();
+      if (state === "paused") parent.finish();
+      if (state !== "stopped") await manager.wait("/root", "parent");
+      await manager.deliver("/root/parent", `child settled while parent was ${state}`, true);
+      await tick();
+      assert.equal(parent.runs.length, 1);
+    } finally {
+      await manager.shutdown();
+    }
+  }
+  const restored = fixture();
+  restored.manager.restore([saved("/root/parent", { state: "failed" })]);
+  await restored.manager.deliver("/root/parent", "child settled after failure", true);
+  assert.equal(restored.drivers.get("/root/parent")!.runs.length, 0);
+  await restored.manager.shutdown();
+});
+
+test("late stop completion cannot overwrite a resumed run", async () => {
+  const { manager, drivers } = fixture();
+  try {
+    await manager.spawn("/root", { path: "worker", type: "worker", task: "work", wait: false });
+    await tick();
+    const driver = drivers.get("/root/worker")!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    driver.driver.abort = async () => {
+      driver.finish();
+      await gate;
+    };
+    const stopping = manager.stop("/root", "worker", "model", true);
+    await manager.wait("/root", "worker");
+    await manager.steer("/root", "worker", "new run");
+    await tick();
+    release();
+    await stopping;
+    assert.equal(manager.get("worker").state, "running");
   } finally {
     await manager.shutdown();
   }

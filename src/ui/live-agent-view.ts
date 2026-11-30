@@ -15,7 +15,7 @@ import {
 import type { SteeringMode, ThreadService, ThreadView, TranscriptSnapshot } from "../types.ts";
 import { isDescendant } from "../orch/paths.ts";
 import { dialogText, type DialogHost } from "./dialog.ts";
-import { AGENT_PROGRESS_INTERVAL, agentProgressIcon, agentTypeLabel } from "./ui.ts";
+import { agentProgressIcon, agentTypeLabel, loaderInterval } from "./ui.ts";
 import type { LoaderStyle } from "../prefs/settings.ts";
 import { threadState } from "./jl/renderers.ts";
 import { NativeTranscript } from "./native-transcript.ts";
@@ -328,7 +328,10 @@ export class LiveAgentView {
       if (this.progressTimer !== undefined) clearInterval(this.progressTimer);
       this.progressTimer = undefined;
     } else if (this.progressTimer === undefined) {
-      this.progressTimer = setInterval(() => this.scheduleRender(), AGENT_PROGRESS_INTERVAL);
+      this.progressTimer = setInterval(
+        () => this.scheduleRender(),
+        loaderInterval(this.loaderStyle, this.nerdFontIcons),
+      );
       this.progressTimer.unref?.();
     }
   }
