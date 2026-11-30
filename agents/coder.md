@@ -1,7 +1,7 @@
 ---
 name: coder
 icon: ""
-description: Own complex or long-running implementation, refactoring, debugging, and frontend UI through a checked patch. Use tasker for bounded coding and routine operations.
+description: 负责复杂或耗时的实现、重构、调试与前端界面开发，交付经过验证的补丁。小范围编码和日常操作交给 tasker。
 thinkingLevel: high
 color: mdCode
 modelSuggestions:

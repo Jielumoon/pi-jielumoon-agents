@@ -108,11 +108,11 @@ test("ordered model editor searches, annotates scope, and toggles without leavin
   assert.match(pickerItems[0]!.label, /\[x\] 1\./);
   assert.match(
     pickerItems.find((item) => item.value === "local/llama3.3")?.description ?? "",
-    /portable preference/,
+    /可跨会话使用的偏好/,
   );
   assert.match(
     pickerItems.find((item) => item.value === "openai/gpt-4.1")?.description ?? "",
-    /scoped in this session/,
+    /在当前会话范围内/,
   );
 
   press(component, ..."llama");
@@ -144,9 +144,9 @@ test("suggested fuzzy matches are ranked scoped first, then unscoped, with an al
     ["c/snnt", "a/sonnet-4", "a/gpt-mini", "b/sonnet-4", "a/aardvark", "z/other"],
   );
   const rendered = component.render(200).join("\n");
-  assert.match(rendered, /Suggested matches · scoped models/);
-  assert.match(rendered, /Suggested matches · other models/);
-  assert.match(rendered, /All other models · A–Z/);
+  assert.match(rendered, /建议匹配项 · 会话范围内模型/);
+  assert.match(rendered, /建议匹配项 · 其他模型/);
+  assert.match(rendered, /其余模型 · A–Z/);
   // Headers aren't selectable; the second down arrow crosses a group boundary.
   press(component, DOWN, DOWN);
   assert.equal(component.getSelectList().getSelectedItem()?.value, "a/gpt-mini");
@@ -217,9 +217,9 @@ test("typing fuzzy-filters the suggestion tiers; clearing restores them and anno
     modelItems(component).map((item) => item.value),
     initial,
   );
-  press(component, ..."portable preference");
+  press(component, ..."可跨会话使用的偏好");
   assert.equal(modelItems(component).length, 0);
-  assert.match(component.render(100).join("\n"), /No matching models/);
+  assert.match(component.render(100).join("\n"), /没有匹配的模型/);
 });
 
 test("missing or unmatched suggestions preserve alphabetical browsing, even with scoped models", () => {
@@ -232,7 +232,7 @@ test("missing or unmatched suggestions preserve alphabetical browsing, even with
       modelItems(component).map((item) => item.value),
       ["anthropic/claude-3.7-sonnet", "google/gemini-2.5-pro", "local/llama3.3", "openai/gpt-4.1"],
     );
-    assert.doesNotMatch(component.render(200).join("\n"), /Suggested matches ·/);
+    assert.doesNotMatch(component.render(200).join("\n"), /建议匹配项 ·/);
   }
 });
 
@@ -250,7 +250,7 @@ test("selected models come first in preference order without duplicates in sugge
   assert.match(modelItems(component)[0]!.label, /\[x\] 1\./);
   assert.match(modelItems(component)[1]!.label, /\[x\] 2\./);
   const rendered = component.render(200).join("\n");
-  assert.ok(rendered.indexOf("Selected models ·") < rendered.indexOf("Suggested matches ·"));
+  assert.ok(rendered.indexOf("已选模型 ·") < rendered.indexOf("建议匹配项 ·"));
   // Enter on a selected row immediately unselects it and returns it to results.
   press(component, ENTER);
   assert.deepEqual(component.getDraftModels(), ["anthropic/claude-3.7-sonnet"]);
@@ -281,7 +281,7 @@ test("group headings keep selected models and footer visible on short terminals"
       assert.ok(lines.every((line) => visibleWidth(line) <= width));
       if (width >= 80) {
         assert.match(lines.join("\n"), new RegExp(`› \\[ \\] ${value}`));
-        assert.match(lines.join("\n"), /w\/s \| Ctrlꜛꜜ reorder.*Esc cancel/);
+        assert.match(lines.join("\n"), /w\/s \| Ctrlꜛꜜ 调序.*Esc 取消/);
         assert.match(stripTerminalSequences(lines.at(-1)!), /^╰.*╯$/);
       }
     }
@@ -295,11 +295,11 @@ test("ordered model editor warns and annotates portable preferences when scope i
   }).component;
   assert.match(
     picker.render(200).join("\n"),
-    /No scope restriction: Pick First \(scoped\) uses all available models\./,
+    /未限制会话范围：「优先首个可用模型」会使用所有可用模型。/,
   );
   assert.match(
     picker.getCurrentItems().find((item) => item.value === "openai/gpt-4.1")?.description ?? "",
-    /portable preference · not scoped in this session/,
+    /可跨会话使用的偏好 · 不在当前会话范围内/,
   );
 
   const menu = createComponent({
@@ -308,11 +308,11 @@ test("ordered model editor warns and annotates portable preferences when scope i
   }).component;
   assert.match(
     menu.render(200).join("\n"),
-    /No scope restriction: Pick First \(scoped\) uses all available models\./,
+    /未限制会话范围：「优先首个可用模型」会使用所有可用模型。/,
   );
   assert.match(
     menu.getCurrentItems().find((item) => item.value === "openai/gpt-4.1")?.description ?? "",
-    /portable preference · not scoped in this session/,
+    /可跨会话使用的偏好 · 不在当前会话范围内/,
   );
 });
 
@@ -349,7 +349,7 @@ for (const [name, MOVE_UP, MOVE_DOWN] of [
     });
     assert.match(
       modelItems(component)[0]!.description ?? "",
-      /unavailable in current model registry/,
+      /当前模型注册表中不可用/,
     );
     press(component, MOVE_UP);
     assert.equal(component.getSelectList().getSelectedItem()?.value, "custom/missing");
@@ -398,8 +398,8 @@ test("search mode accepts w/s as text and Tab preserves the query when returning
     assert.equal(component.getSearchInput().focused, true);
     assert.equal(component.getSearchInput().getValue(), "ws");
     assert.deepEqual(component.getDraftModels(), initialModels);
-    assert.match(component.render(100).join("\n"), /Tab browse/);
-    assert.doesNotMatch(component.render(100).join("\n"), /w\/s \| Ctrlꜛꜜ reorder/);
+    assert.match(component.render(100).join("\n"), /Tab 浏览/);
+    assert.doesNotMatch(component.render(100).join("\n"), /w\/s \| Ctrlꜛꜜ 调序/);
 
     press(component, TAB);
     assert.equal(component.getSearchInput().focused, false);
@@ -408,7 +408,7 @@ test("search mode accepts w/s as text and Tab preserves the query when returning
     press(component, MOVE_DOWN);
     assert.deepEqual(component.getDraftModels(), ["openai/gpt-4.1", "custom/missing"]);
     assert.equal(component.getSearchInput().getValue(), "ws");
-    assert.match(component.render(100).join("\n"), /w\/s \| Ctrlꜛꜜ reorder/);
+    assert.match(component.render(100).join("\n"), /w\/s \| Ctrlꜛꜜ 调序/);
 
     press(component, TAB, "w", "s");
     assert.equal(component.getSearchInput().getValue(), "wsws");
@@ -470,7 +470,7 @@ test("model dialogs keep selected rows, borders and footer visible on short term
     assert.ok(lines.every((line) => visibleWidth(line) <= width));
     if (width >= 80) {
       assert.match(lines.join("\n"), /model-29/);
-      assert.match(lines.join("\n"), /Esc cancel/);
+      assert.match(lines.join("\n"), /Esc 取消/);
       assert.match(stripTerminalSequences(lines.at(-1)!), /^╰.*╯$/);
     }
   }
@@ -479,6 +479,6 @@ test("model dialogs keep selected rows, borders and footer visible on short term
   component.focused = true;
   const lines = component.render(80);
   assert.ok(lines.length <= 10);
-  assert.match(lines.join("\n"), /w\/s \| Ctrlꜛꜜ reorder.*Esc cancel/);
+  assert.match(lines.join("\n"), /w\/s \| Ctrlꜛꜜ 调序.*Esc 取消/);
   assert.match(stripTerminalSequences(lines.at(-1)!), /^╰.*╯$/);
 });

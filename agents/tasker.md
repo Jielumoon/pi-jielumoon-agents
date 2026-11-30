@@ -1,7 +1,7 @@
 ---
 name: tasker
 icon: ""
-description: Complete bounded jobs with clear criteria, including small coding tasks, scripts, SQL or database queries, git housekeeping, diagnostics, and targeted lookups. Not for complex or sustained implementation.
+description: 完成边界清楚、标准明确的小任务，包括小范围编码、脚本、SQL 或数据库查询、Git 整理、诊断和定向检索。不负责复杂或持续性的实现。
 thinkingLevel: low
 color: success
 modelSuggestions:

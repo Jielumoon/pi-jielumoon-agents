@@ -666,14 +666,14 @@ export function editorArguments(command: string): string[] {
   const args = parseShell(command, process.env);
   if (!args.length || args.some((arg) => typeof arg !== "string") || !args[0]) {
     throw new Error(
-      "VISUAL/EDITOR must be an executable and arguments, without shell operators or globs.",
+      "VISUAL/EDITOR 必须是可执行文件及其参数，不能包含 shell 运算符或通配符。",
     );
   }
   return args as string[];
 }
 
 async function externalEdit(ctx: ExtensionCommandContext, text: string): Promise<string> {
-  if (ctx.mode !== "tui") throw new Error("External editing requires interactive TUI mode.");
+  if (ctx.mode !== "tui") throw new Error("外部编辑需要交互式终端界面。");
   const [command, ...args] = editorArguments(process.env.VISUAL || process.env.EDITOR || "vi");
   const directory = await mkdtemp(join(tmpdir(), "pi-subagent-"));
   const file = join(directory, "agent.md");
@@ -688,7 +688,7 @@ async function externalEdit(ctx: ExtensionCommandContext, text: string): Promise
         });
         if (result.error) throw result.error;
         if (result.status !== 0)
-          throw new Error(`Editor exited with status ${result.status ?? result.signal}.`);
+          throw new Error(`编辑器已退出，状态：${result.status ?? result.signal}。`);
       } finally {
         tui.start();
         tui.requestRender(true);
@@ -748,13 +748,13 @@ class AgentColorPickerComponent extends Container {
     this.items = [
       {
         value: AGENT_COLOR_DEFAULT,
-        label: "Default (inherit)",
-        description: "Use the default accent background for the type pill",
+        label: "默认（继承）",
+        description: "代理类型标签使用默认强调色背景",
       },
       ...AGENT_COLORS.map((color) => ({
         value: color,
         label: contrastPill(color, color, theme),
-        description: `Type pill background: ${color}`,
+        description: `类型标签背景色：${color}`,
       })),
     ];
     this.preview = new Text();
@@ -813,9 +813,9 @@ class AgentColorPickerComponent extends Container {
       this.theme,
       width,
       height,
-      "Agent color",
+      "代理颜色",
       body,
-      "↑↓ preview · Enter apply · Esc cancel",
+      "↑↓ 预览 · Enter 应用 · Esc 取消",
     );
   }
 
@@ -836,7 +836,7 @@ class AgentColorPickerComponent extends Container {
     const badge = agentTypeBadge(this.agentName, color, this.theme);
     const path = agentPath("/root/example-task", color, this.theme);
     this.preview.setText(
-      `Preview: ${badge} ${path} ${this.theme.fg("accent", "[running]")} Working`,
+      `预览：${badge} ${path} ${this.theme.fg("accent", "[运行中]")} 正在工作`,
     );
     tui.requestRender();
   }
@@ -874,7 +874,7 @@ async function editDocument(
         const end = text.indexOf("\n---", 4);
         const yaml = await dialogEditor(
           ctx,
-          "Agent frontmatter YAML (Markdown body preserved)",
+          "代理元数据 YAML（保留 Markdown 正文）",
           text.slice(4, end),
         );
         if (yaml === undefined) return;
@@ -887,18 +887,18 @@ async function editDocument(
       };
     } catch (error) {
       const diagnostic = sanitizeText(error instanceof Error ? error.message : String(error));
-      ctx.ui.notify(`Edit not accepted: ${diagnostic}. Original definition is unchanged.`, "error");
-      const action = await dialogMenu(ctx, "Invalid edit — retry?", [
+      ctx.ui.notify(`编辑无效：${diagnostic}。原定义未改动。`, "error");
+      const action = await dialogMenu(ctx, "编辑无效，是否重试？", [
         {
           id: "Retry",
-          label: "Retry",
-          value: "Continue editing",
+          label: "重试",
+          value: "继续编辑",
           help: diagnostic,
         },
         {
           id: "Cancel",
-          label: "Cancel",
-          value: "Restore previous definition",
+          label: "取消",
+          value: "恢复之前的定义",
           help: diagnostic,
         },
       ]);
@@ -916,12 +916,12 @@ function assertSaveDestination(
   kind: AgentEditMode = "fork",
 ): void {
   if (kind === "override" && original && type.name !== original.name) {
-    throw new Error("Settings overrides cannot rename the agent; fork it instead.");
+    throw new Error("设置覆盖不能重命名代理；请先创建完整副本。");
   }
   const entries = store.list();
   const sameName = entries.find((entry) => entry.name === type.name);
   if (sameName && (!original || type.name !== original.name)) {
-    throw new Error(`Agent type ${type.name} already exists; choose a different name.`);
+    throw new Error(`代理类型 ${type.name} 已存在；请选择其他名称。`);
   }
   const destination = store.destination(type.name, scope, original, kind);
   if (
@@ -929,7 +929,7 @@ function assertSaveDestination(
     (!original?.filePath || resolve(original.filePath) !== destination)
   ) {
     throw new Error(
-      `Refusing to overwrite existing definition ${destination}. Edit that definition instead.`,
+      `不能覆盖已有定义 ${destination}。请直接编辑该定义。`,
     );
   }
   // A scope cannot hold both a fork and an override for one name (fail-closed).
@@ -940,9 +940,9 @@ function assertSaveDestination(
     existsSync(otherDestination) &&
     (!original?.filePath || resolve(original.filePath) !== otherDestination)
   ) {
-    const kept = kind === "fork" ? ".md (full fork)" : ".yml (settings override)";
+    const kept = kind === "fork" ? ".md（完整副本）" : ".yml（设置覆盖）";
     throw new Error(
-      `Agent type ${type.name} already has a ${otherKind === "fork" ? ".md fork" : ".yml override"} in this scope (${otherDestination}). Remove it before saving a ${kept}.`,
+      `代理类型 ${type.name} 在此范围已有${otherKind === "fork" ? ".md 完整副本" : ".yml 设置覆盖"}（${otherDestination}）。请先移除，再保存为 ${kept}。`,
     );
   }
 }
@@ -973,52 +973,58 @@ type AgentEditMode = "fork" | "override";
 type EditMenuAction = (typeof EDIT_MENU_ACTIONS)[number];
 
 const EDIT_FIELD_LABELS: Record<EditMenuAction, string> = {
-  Customization: "Customization",
-  name: "Name",
-  description: "Description",
-  models: "Models",
-  modelSuggestions: "Model suggestions",
-  thinkingLevel: "Thinking level",
-  "tools.allow": "Allowed tools",
-  "tools.block": "Blocked tools",
-  color: "Color",
-  icon: "[lab] Icon",
-  systemPrompt: "System prompt",
-  "Save scope": "Save scope",
-  Source: "Source (read-only)",
-  "Edit frontmatter YAML": "Frontmatter YAML",
-  "External editor (entire Markdown)": "External editor",
-  Save: "Save",
-  "Reset to bundled": "Reset to bundled",
-  Cancel: "Cancel",
+  Customization: "定制方式",
+  name: "名称",
+  description: "简介",
+  models: "模型",
+  modelSuggestions: "模型建议",
+  thinkingLevel: "思考级别",
+  "tools.allow": "允许的工具",
+  "tools.block": "禁用的工具",
+  color: "颜色",
+  icon: "[实验] 图标",
+  systemPrompt: "系统提示",
+  "Save scope": "保存范围",
+  Source: "来源（只读）",
+  "Edit frontmatter YAML": "元数据 YAML",
+  "External editor (entire Markdown)": "外部编辑器",
+  Save: "保存",
+  "Reset to bundled": "恢复基础定义",
+  Cancel: "取消",
 };
 
 const EDIT_FIELD_HELP: Record<EditMenuAction, string> = {
   Customization:
-    "Settings override tweaks bundled settings via <name>.yml and keeps receiving prompt updates. Fork copies everything into <name>.md and you own the prompt.",
-  name: "Unique type identifier. Renaming retains the original file.",
-  description: "Description shown when browsing and spawning agents.",
+    "通过 <name>.yml 覆盖内置设置，可继续接收系统提示更新。创建完整副本会将全部内容复制到 <name>.md，之后由你维护系统提示。",
+  name: "唯一的代理类型标识。重命名会保留原文件。",
+  description: "浏览和启动代理时显示的简介。",
   models:
-    "Ordered model preferences. Unavailable models are skipped at runtime. Advisory names in model suggestions never pin a model.",
+    "按顺序尝试的首选模型。运行时跳过不可用模型；模型建议中的名称不会绑定实际模型。",
   modelSuggestions:
-    "Advisory display names to help pick a model. Not provider/model pins; never selected or required. One name per line; empty clears.",
-  thinkingLevel: "Reasoning effort. Default follows the parent session.",
+    "辅助选模型的显示名称，不绑定提供商或模型，也不要求必须使用。每行一个名称，留空可清除。",
+  thinkingLevel: "模型的推理强度。默认跟随父会话。",
   "tools.allow":
-    "Pick session tools with checkboxes. Under Allowed (except blocked), an unset or empty allow list allows no tools.",
+    "勾选当前会话的工具。在「仅允许清单内工具（排除禁用项）」策略下，未设置或空的允许列表表示不允许任何工具。",
   "tools.block":
-    "Pick session tools to block. Blocked tools take precedence when the policy uses this list.",
-  color: "Thread widget color with live preview.",
-  icon: "Paste a single Nerd Font glyph from nerdfonts.com/cheat-sheet (not its name or codepoint).\nLeave blank to remove. Display requires [lab] Nerd Font icons in settings and a Nerd Font in your terminal.",
-  systemPrompt: "Edit the Markdown prompt body in a multiline dialog.",
-  "Save scope": "Project definitions override global definitions with the same name.",
-  Source: "Read-only source. Bundled definitions are copied, never overwritten.",
-  "Edit frontmatter YAML": "Edit metadata as YAML, preserving the prompt body.",
-  "External editor (entire Markdown)": "Edit the complete definition using $VISUAL / $EDITOR.",
-  Save: "Validate and save. Existing sessions keep their original configuration.",
+    "勾选要禁用的会话工具。采用禁用列表的策略会优先排除这些工具。",
+  color: "线程组件的颜色，可实时预览。",
+  icon: "从 nerdfonts.com/cheat-sheet 粘贴一个 Nerd Font 字符（不是名称或码点）。\n留空可移除。显示图标需在设置中开启「[实验] Nerd Font 图标」，终端也需使用 Nerd Font 字体。",
+  systemPrompt: "在多行编辑框中修改 Markdown 系统提示正文。",
+  "Save scope": "项目定义会覆盖全局同名定义。",
+  Source: "只读的来源信息。内置定义只能复制，不会被覆盖。",
+  "Edit frontmatter YAML": "以 YAML 编辑元数据，保留系统提示正文。",
+  "External editor (entire Markdown)": "使用 $VISUAL / $EDITOR 编辑完整定义。",
+  Save: "校验并保存。已有会话继续使用原配置。",
   "Reset to bundled":
-    "Delete this fork/override file and go back to the definition shipped with the extension. Unsaved edits are discarded.",
-  Cancel: "Close without saving any edits.",
+    "删除当前完整副本或设置覆盖文件，恢复上层来源的同名定义。未保存的修改会丢弃。",
+  Cancel: "关闭并丢弃未保存的修改。",
 };
+
+const THINKING_LABELS: Record<string, string> = {
+  off: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "最高",
+};
+
+const SOURCE_LABELS: Record<string, string> = { bundled: "内置", user: "全局", project: "当前项目" };
 
 async function chooseSaveScope(
   ctx: ExtensionCommandContext,
@@ -1028,8 +1034,8 @@ async function chooseSaveScope(
   const choices = ["Global", ...(store.canSaveProject() ? ["Trusted project"] : [])];
   const value = await dialogMenu(
     ctx,
-    "Save scope",
-    choices.map((label) => ({ id: label, label })),
+    "保存范围",
+    choices.map((id) => ({ id, label: id === "Global" ? "全局" : "已信任项目" })),
     { selectedId: current === "user" ? "Global" : "Trusted project" },
   );
   return value ? (value === "Global" ? "user" : "project") : undefined;
@@ -1037,13 +1043,13 @@ async function chooseSaveScope(
 
 /** Omitted tool lists use the default policy; [] is an explicit empty list, not inheritance. */
 function toolListMenuValue(names: string[] | undefined): string {
-  if (names === undefined) return "Unset (use default policy)";
-  if (names.length === 0) return "Empty list";
+  if (names === undefined) return "未设置（使用默认策略）";
+  if (names.length === 0) return "空列表";
   return names.join(", ");
 }
 
 function modelSuggestionLabel(suggestions: string[] | undefined): string {
-  if (suggestions === undefined || suggestions.length === 0) return "None";
+  if (suggestions === undefined || suggestions.length === 0) return "无";
   return suggestions.join(", ");
 }
 
@@ -1052,10 +1058,10 @@ function modelSuggestionPrefill(suggestions: string[] | undefined): string {
 }
 
 function customizationMenuValue(editMode: AgentEditMode | undefined, isNew: boolean): string {
-  if (isNew) return "New full definition (.md)";
-  if (editMode === "override") return "Settings override (.yml)";
-  if (editMode === "fork") return "Full copy (.md)";
-  return "Choose to unlock editing";
+  if (isNew) return "新建完整定义（.md）";
+  if (editMode === "override") return "设置覆盖（.yml）";
+  if (editMode === "fork") return "完整副本（.md）";
+  return "选择后解锁编辑";
 }
 
 /** Bundled definitions are read-only until the user picks fork or override. */
@@ -1070,19 +1076,19 @@ async function chooseCustomizationMode(
 ): Promise<AgentEditMode | undefined> {
   const value = await dialogMenu(
     ctx,
-    `Customize ${sanitizeText(agentName)}`,
+    `定制 ${sanitizeText(agentName)}`,
     [
       {
         id: "override",
-        label: "Tweak settings",
+        label: "调整设置",
         value: `${agentName}.yml`,
-        help: "Start with an empty settings overlay; only changed fields are saved. The prompt stays bundled and keeps receiving updates. System prompt and name stay locked.",
+        help: "从空的设置覆盖文件开始，只保存修改的字段。系统提示继续使用内置版本并接收更新；系统提示和名称保持锁定。",
       },
       {
         id: "fork",
-        label: "Fork agent",
+        label: "创建完整副本",
         value: `${agentName}.md`,
-        help: "Copy the full definition including the system prompt. You own the prompt; bundled updates no longer apply. Everything is editable.",
+        help: "复制包含系统提示的完整定义。之后由你维护，不再接收内置更新；所有字段均可编辑。",
       },
     ],
     { selectedId: current },
@@ -1093,29 +1099,29 @@ async function chooseCustomizationMode(
 function editMenuLabel(action: EditMenuAction, draft: AgentType): string {
   switch (action) {
     case "name":
-      return `name: ${sanitizeText(draft.name)}`;
+      return `名称：${sanitizeText(draft.name)}`;
     case "description":
-      return `description: ${sanitizeText(draft.description)}`;
+      return `简介：${sanitizeText(draft.description)}`;
     case "models": {
       const models = getModelPreferences(draft);
-      return `models: ${sanitizeText(models?.join(", ") ?? "Default (inherit)")}`;
+      return `模型：${sanitizeText(models?.join(", ") ?? "默认（继承）")}`;
     }
     case "modelSuggestions":
-      return `modelSuggestions: ${sanitizeText(modelSuggestionLabel(draft.modelSuggestions))}`;
+      return `模型建议：${sanitizeText(modelSuggestionLabel(draft.modelSuggestions))}`;
     case "thinkingLevel":
-      return `thinkingLevel: ${sanitizeText(draft.thinkingLevel ?? "Default (inherit)")}`;
+      return `思考级别：${sanitizeText(THINKING_LABELS[draft.thinkingLevel ?? ""] ?? "默认（继承）")}`;
     case "tools.allow":
-      return `tools.allow: ${sanitizeText(toolListMenuValue(draft.tools?.allow))}`;
+      return `允许的工具：${sanitizeText(toolListMenuValue(draft.tools?.allow))}`;
     case "tools.block":
-      return `tools.block: ${sanitizeText(toolListMenuValue(draft.tools?.block))}`;
+      return `禁用的工具：${sanitizeText(toolListMenuValue(draft.tools?.block))}`;
     case "color":
-      return `color: ${sanitizeText(draft.color ?? "Default (inherit)")}`;
+      return `颜色：${sanitizeText(draft.color ?? "默认（继承）")}`;
     case "icon":
-      return `icon: ${draft.icon ? "Configured" : "None"}`;
+      return `图标：${draft.icon ? "已设置" : "无"}`;
     case "systemPrompt":
-      return `systemPrompt: ${draft.systemPrompt.split("\n").length} lines · ${draft.systemPrompt.length} characters`;
+      return `系统提示：${draft.systemPrompt.split("\n").length} 行 · ${draft.systemPrompt.length} 个字符`;
     default:
-      return action;
+      return EDIT_FIELD_LABELS[action];
   }
 }
 
@@ -1128,10 +1134,10 @@ function effectiveModelLine(type: AgentType, options: AgentEditorOptions): strin
   try {
     const settings = options.resolveAgentSettings?.(type);
     return settings
-      ? `Model: ${settings.model} · thinking: ${settings.thinkingLevel}`
-      : "Model: unavailable";
+      ? `模型：${settings.model} · 思考：${THINKING_LABELS[settings.thinkingLevel] ?? settings.thinkingLevel}`
+      : "模型：不可用";
   } catch {
-    return "Model: unavailable";
+    return "模型：不可用";
   }
 }
 
@@ -1150,9 +1156,9 @@ export async function editAgentTypes(
 function agentSourceHelp(store: ConfigStore, name: string): string {
   const layers = store.getLayers(name);
   const paths = layers
-    .map((layer) => `${layer.source ?? "user"} · ${layer.filePath ?? ""}`)
+    .map((layer) => `${SOURCE_LABELS[layer.source ?? "user"] ?? layer.source} · ${layer.filePath ?? ""}`)
     .join("\n");
-  return layers.length > 1 ? `${layers.map((layer) => layer.source).join(" → ")}\n${paths}` : paths;
+  return layers.length > 1 ? `${layers.map((layer) => SOURCE_LABELS[layer.source ?? "user"] ?? layer.source).join(" → ")}\n${paths}` : paths;
 }
 
 function agentSettingsIndicators(
@@ -1181,8 +1187,8 @@ function agentSettingsLegend(theme: Theme): string {
   const global = theme.fg("accent", "●");
   const project = theme.fg("warning", "●");
   return (
-    theme.fg("muted", "Saved: ") +
-    `${global} Global · ${project} Current Project · ${global} ${project} Both`
+    theme.fg("muted", "已保存：") +
+    `${global} 全局 · ${project} 当前项目 · ${global} ${project} 两者`
   );
 }
 
@@ -1194,12 +1200,12 @@ async function editAgentTypesDialog(
 ): Promise<void> {
   while (true) {
     const types = store.list();
-    const selection = await dialogMenu(ctx, "Agent types", [
+    const selection = await dialogMenu(ctx, "代理定义", [
       {
         id: "Create new type",
-        label: "Create new type",
-        value: "New definition",
-        help: "Nothing is written until you save.",
+        label: "新建代理类型",
+        value: "新建定义",
+        help: "保存前不会写入任何内容。",
       },
       ...types.map((type) => ({
         id: type.name,
@@ -1216,7 +1222,7 @@ async function editAgentTypesDialog(
     const isNew = !original;
     let draft: AgentType = original
       ? structuredClone(original)
-      : { name: "new-agent", description: "New agent", systemPrompt: "" };
+      : { name: "new-agent", description: "新代理", systemPrompt: "" };
     const originalContent = serializeAgentType(draft);
     let selectedId: string | undefined;
     let saveScope: "user" | "project" =
@@ -1234,14 +1240,14 @@ async function editAgentTypesDialog(
       const dirty = !original || serializeAgentType(draft) !== originalContent;
       const field = await dialogMenu(
         ctx,
-        `Edit ${sanitizeText(draft.name)} (unsaved)`,
+        `编辑 ${sanitizeText(draft.name)}（未保存）`,
         EDIT_MENU_ACTIONS.filter(
           (action) =>
             action !== "Reset to bundled" ||
             (!isNew && !!original?.customization && !!original.baseSource),
         ).map((action) => {
           const decorated = editMenuLabel(action, draft);
-          const separator = decorated.indexOf(": ");
+          const separator = decorated.indexOf("：");
           return {
             id: action,
             label: EDIT_FIELD_LABELS[action],
@@ -1254,35 +1260,35 @@ async function editAgentTypesDialog(
               action === "Customization"
                 ? customizationMenuValue(editMode, isNew)
                 : action === "Save" && dirty
-                  ? "(changes)"
+                  ? "（有修改）"
                   : action === "Source"
                     ? original
                       ? store
                           .getLayers(original.name)
-                          .map((layer) => layer.source)
+                          .map((layer) => SOURCE_LABELS[layer.source ?? "user"] ?? layer.source)
                           .join(" → ")
-                      : "New draft"
+                      : "新草稿"
                     : action === "Save scope"
                       ? saveScope === "user"
-                        ? "Global"
-                        : "Trusted project"
+                        ? "全局"
+                        : "已信任项目"
                       : action === "icon" && nerdFontIcons && draft.icon
                         ? draft.icon
                         : separator >= 0
-                          ? decorated.slice(separator + 2)
+                          ? decorated.slice(separator + 1)
                           : "",
             help:
               action === "Source"
                 ? original
                   ? agentSourceHelp(store, original.name)
-                  : "Not saved yet. Bundled definitions are copied, never overwritten."
+                  : "尚未保存。内置定义只能复制，不会被覆盖。"
                 : EDIT_FIELD_HELP[action],
           };
         }),
         {
           selectedId,
           saveId: "Save",
-          footer: "↑↓/Tab fields · Enter edit · Ctrl+S save · Esc cancel",
+          footer: "↑↓/Tab 切换选项 · Enter 编辑 · Ctrl+S 保存 · Esc 取消",
           renderLegend: editMode === "override" ? agentSettingsLegend : undefined,
         },
       );
@@ -1291,7 +1297,7 @@ async function editAgentTypesDialog(
       try {
         if (field === "Customization") {
           if (isNew) {
-            ctx.ui.notify("New types are always full definitions (.md).", "info");
+            ctx.ui.notify("新代理类型始终保存为完整定义（.md）。", "info");
             continue;
           }
           const mode = await chooseCustomizationMode(ctx, draft.name, editMode);
@@ -1301,7 +1307,7 @@ async function editAgentTypesDialog(
             const base = store.getBase(original.name) ?? original;
             draft.systemPrompt = base.systemPrompt;
             ctx.ui.notify(
-              "Switched to settings override: prompt edits were dropped (the bundled prompt applies).",
+              "已切换为设置覆盖：系统提示的修改已丢弃，将使用内置提示。",
               "info",
             );
           }
@@ -1310,7 +1316,7 @@ async function editAgentTypesDialog(
         }
         if (!isNew && !editMode) {
           ctx.ui.notify(
-            "Pick Customization first: tweak settings (.yml) or fork the agent (.md).",
+            "请先选择定制方式：调整设置（.yml）或创建完整副本（.md）。",
             "error",
           );
           continue;
@@ -1324,8 +1330,8 @@ async function editAgentTypesDialog(
         ) {
           ctx.ui.notify(
             field === "name"
-              ? "Settings overrides cannot rename the agent; fork it instead."
-              : "The system prompt lives with the bundled definition; fork the agent to edit it.",
+              ? "设置覆盖不能重命名代理；请先创建完整副本。"
+              : "系统提示属于内置定义；请先创建完整副本再编辑。",
             "error",
           );
           continue;
@@ -1346,7 +1352,7 @@ async function editAgentTypesDialog(
             }
             const saved = store.saveOverride(draft.name, validated, scope, original);
             ctx.ui.notify(
-              `Saved settings override ${sanitizeText(saved.filePath ?? saved.name)}. Prompt and unset fields follow the base definition.`,
+              `已保存设置覆盖 ${sanitizeText(saved.filePath ?? saved.name)}。系统提示和未设置字段继续跟随基础定义。`,
               "info",
             );
             break;
@@ -1359,7 +1365,7 @@ async function editAgentTypesDialog(
           }
           const saved = store.save(validated, scope, original);
           ctx.ui.notify(
-            `Saved ${sanitizeText(saved.filePath ?? saved.name)}${original && original.name !== saved.name ? " (original file retained)" : ""}.`,
+            `已保存 ${sanitizeText(saved.filePath ?? saved.name)}${original && original.name !== saved.name ? "（原文件已保留）" : ""}。`,
             "info",
           );
           break;
@@ -1369,21 +1375,21 @@ async function editAgentTypesDialog(
           const { scope, filePath } = original.customization;
           const confirmed = await dialogMenu(
             ctx,
-            `Reset ${sanitizeText(original.name)}?`,
+            `恢复 ${sanitizeText(original.name)} 的基础定义？`,
             [
               {
                 id: "reset",
-                label: "Reset",
-                help: `Deletes ${filePath} and restores the ${original.baseSource ?? "bundled"} definition.`,
+                label: "恢复",
+                help: `删除 ${filePath}，恢复${SOURCE_LABELS[original.baseSource ?? "bundled"] ?? original.baseSource}定义。`,
               },
-              { id: "keep", label: "Keep" },
+              { id: "keep", label: "保留" },
             ],
             { selectedId: "keep" },
           );
           if (confirmed !== "reset") continue;
           store.removeCustomization(original.name, scope);
           ctx.ui.notify(
-            `Reset ${sanitizeText(original.name)}: deleted ${sanitizeText(filePath)}; using the ${original.baseSource ?? "bundled"} definition.`,
+            `已恢复 ${sanitizeText(original.name)}：已删除 ${sanitizeText(filePath)}；使用${SOURCE_LABELS[original.baseSource ?? "bundled"] ?? original.baseSource}定义。`,
             "info",
           );
           break;
@@ -1394,7 +1400,7 @@ async function editAgentTypesDialog(
           continue;
         }
         if (field === "Source") {
-          ctx.ui.notify(original?.filePath ?? "This definition has not been saved yet.", "info");
+          ctx.ui.notify(original?.filePath ?? "此定义尚未保存。", "info");
           continue;
         }
         if (field === "External editor (entire Markdown)" || field === "Edit frontmatter YAML") {
@@ -1417,13 +1423,13 @@ async function editAgentTypesDialog(
             .split("\n")
             .map(sanitizeText)
             .join("\n");
-          const value = await dialogEditor(ctx, `Agent ${field}`, prefill);
+          const value = await dialogEditor(ctx, `代理${EDIT_FIELD_LABELS[field]}`, prefill);
           if (value === undefined) continue;
           candidate[field] = value === prefill || value === prefill.trim() ? originalValue : value;
         } else if (field === "icon") {
           const value = await dialogEditor(
             ctx,
-            "Agent icon (Nerd Font glyph; blank to remove)",
+            "代理图标（Nerd Font 字符；留空移除）",
             candidate.icon ?? "",
           );
           if (value === undefined) continue;
@@ -1448,7 +1454,7 @@ async function editAgentTypesDialog(
           const prefill = modelSuggestionPrefill(candidate.modelSuggestions);
           const value = await dialogEditor(
             ctx,
-            "Agent modelSuggestions (one display name per line)",
+            "代理模型建议（每行一个显示名称）",
             prefill,
           );
           if (value === undefined) continue;
@@ -1462,10 +1468,10 @@ async function editAgentTypesDialog(
         } else if (field === "thinkingLevel") {
           const value = await dialogMenu(
             ctx,
-            "Thinking level",
-            ["Default (inherit)", ...THINKING_LEVELS].map((label) => ({
-              id: label,
-              label,
+            "思考级别",
+            ["Default (inherit)", ...THINKING_LEVELS].map((id) => ({
+              id,
+              label: THINKING_LABELS[id] ?? "默认（继承）",
             })),
             { selectedId: candidate.thinkingLevel ?? "Default (inherit)" },
           );

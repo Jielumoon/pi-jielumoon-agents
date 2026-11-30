@@ -44,7 +44,7 @@ test("starts empty, toggles a subset, and submits it in source order", () => {
   const p = picker(agents(4));
   assert.deepEqual(p.picker.getSelectedIds(), []);
   let text = p.text();
-  assert.match(text, /0 selected · 1\/4/);
+  assert.match(text, /已选 0 项 · 1\/4/);
   assert.match(text, /›\[ \] Agent-00/);
   assert.match(text, /\/external\/agents\/agent-0\/SKILL.md/);
 
@@ -53,7 +53,7 @@ test("starts empty, toggles a subset, and submits it in source order", () => {
   assert.match(text, /›\[x\] Agent-00/);
   assert.match(text, / \[ \] Agent-01/);
   assert.match(text, / \[x\] Agent-02/);
-  assert.match(text, /2 selected/);
+  assert.match(text, /已选 2 项/);
   p.press("\r");
   assert.deepEqual(p.result.chosen, ["agent-0", "agent-2"]);
 });
@@ -70,8 +70,8 @@ test("enter with nothing selected skips, escape cancels, and an empty list is in
 
   const none = picker([]);
   none.press(" ", CTRL_A, DOWN, END);
-  assert.match(none.text(), /0 selected · 0\/0/);
-  assert.match(none.text(), /No external agents to import/);
+  assert.match(none.text(), /已选 0 项 · 0\/0/);
+  assert.match(none.text(), /没有可导入的外部代理/);
   none.press("\r");
   assert.deepEqual(none.result.chosen, []);
 });
@@ -117,7 +117,7 @@ test("navigation keys scroll a long list, keep selection, and stay within the fr
   assert.match(text, /▼/);
   assert.equal(text.includes("Agent-29"), false);
   assert.deepEqual(p.picker.getSelectedIds(), ["agent-0"]);
-  assert.match(text, /Space toggle · Enter import \(empty skip\) · Esc cancel/);
+  assert.match(text, /Space 勾选 · Enter 导入（未选则跳过）· Esc 取消/);
 
   for (const rows of [1, 4, 10]) {
     terminal.terminal.rows = rows;

@@ -260,17 +260,17 @@ test("housekeeping picker lists scoped models first, then all other available mo
   assert.deepEqual(
     rows.map((row) => [row.group, row.value]),
     [
-      ["Selection", ""],
-      ["Scoped models", "openai/gpt-5-mini"],
-      ["Other available models", "anthropic/claude-haiku-5-5"],
-      ["Other available models", "anthropic/claude-opus-5-5"],
-      ["Other available models", "google/gemini-flash"],
+      ["选择", ""],
+      ["当前范围内的模型", "openai/gpt-5-mini"],
+      ["其他可用模型", "anthropic/claude-haiku-5-5"],
+      ["其他可用模型", "anthropic/claude-opus-5-5"],
+      ["其他可用模型", "google/gemini-flash"],
     ],
   );
   const rendered = text(component.render(100));
-  assert.match(rendered, /Scoped models/);
-  assert.match(rendered, /Other available models/);
-  assert.match(rendered, /Housekeeping model/);
+  assert.match(rendered, /当前范围内的模型/);
+  assert.match(rendered, /其他可用模型/);
+  assert.match(rendered, /辅助整理模型/);
 });
 
 test("housekeeping picker chooses scoped or unscoped models, clears, cancels, and previews the current one", () => {
@@ -294,7 +294,7 @@ test("housekeeping picker chooses scoped or unscoped models, clears, cancels, an
     "openai/gpt-5-mini",
     "current model starts selected",
   );
-  assert.match(text(p.component.render(100)), /GPT-5 mini · current/);
+  assert.match(text(p.component.render(100)), /GPT-5 mini · 当前选择/);
   p.component.handleInput(UP);
   p.component.handleInput(UP);
   p.component.handleInput(UP);
@@ -329,7 +329,7 @@ test("housekeeping picker search filters models and selects the best match", () 
 test("housekeeping picker keeps an unavailable current model visible and fits narrow terminals", () => {
   const { component } = picker({ current: "gone/model", rows: 10 });
   assert.equal(component.getRows()[1]!.value, "gone/model");
-  assert.match(component.getRows()[1]!.description, /unavailable/);
+  assert.match(component.getRows()[1]!.description, /不可用/);
   for (const width of [30, 60, 120]) {
     const lines = component.render(width);
     assert.ok(
@@ -338,7 +338,7 @@ test("housekeeping picker keeps an unavailable current model visible and fits na
     );
     assert.equal(lines.length, 8);
   }
-  assert.match(text(picker().component.render(100)), /No scoped models in this session/);
+  assert.match(text(picker().component.render(100)), /当前会话未限制模型范围/);
 });
 
 // --- settings dialog ------------------------------------------------------------------------
@@ -433,11 +433,11 @@ const CLEAR = Symbol("clear");
 test("settings show a [lab] Housekeeping model row that is Off by default", async (t) => {
   const result = await runSettings(t, ["cancel"]);
   const row = result.row(0, "housekeeping");
-  assert.equal(row.label, "[lab] Housekeeping model");
-  assert.equal(row.value, "Off");
-  assert.match(row.help!, /Experimental/);
-  assert.match(row.help!, /available and scoped models/);
-  assert.match(row.help!, /original status/);
+  assert.equal(row.label, "[实验] 辅助整理模型");
+  assert.equal(row.value, "关闭");
+  assert.match(row.help!, /实验功能/);
+  assert.match(row.help!, /可从可用模型中选择/);
+  assert.match(row.help!, /原始状态/);
   assert.equal(DEFAULT_MANAGER_SETTINGS.housekeepingEnabled, false);
   assert.equal(result.loaded.settings.housekeepingModel, "");
 });
@@ -446,12 +446,12 @@ test("enabling and picking a scoped or unscoped model saves both keys and reflec
   const result = await runSettings(t, ["housekeeping", "enabled", "model", "back", "save"], {
     picks: ["haiku"],
   });
-  assert.equal(result.menus[1]!.title, "[lab] Housekeeping model");
-  assert.equal(result.row(1, "enabled").value, "Off");
-  assert.equal(result.row(1, "model").value, "Not selected");
-  assert.equal(result.row(2, "enabled").value, "On", "toggle applies to the shared draft");
+  assert.equal(result.menus[1]!.title, "[实验] 辅助整理模型");
+  assert.equal(result.row(1, "enabled").value, "关闭");
+  assert.equal(result.row(1, "model").value, "未选择");
+  assert.equal(result.row(2, "enabled").value, "开启", "toggle applies to the shared draft");
   assert.equal(result.row(3, "model").value, "anthropic/claude-haiku-5-5");
-  assert.equal(result.row(4, "housekeeping").value, "On · anthropic/claude-haiku-5-5");
+  assert.equal(result.row(4, "housekeeping").value, "已开启 · anthropic/claude-haiku-5-5");
   assert.equal(result.loaded.settings.housekeepingEnabled, true);
   assert.equal(result.loaded.settings.housekeepingModel, "anthropic/claude-haiku-5-5");
   assert.equal(result.applied, 1);
@@ -460,7 +460,7 @@ test("enabling and picking a scoped or unscoped model saves both keys and reflec
 
 test("enabled without a model is shown as inactive; cancelling the picker keeps the previous model", async (t) => {
   const none = await runSettings(t, ["housekeeping", "enabled", "back", "cancel"]);
-  assert.equal(none.row(3, "housekeeping").value, "On · no model selected");
+  assert.equal(none.row(3, "housekeeping").value, "已开启 · 尚未选择模型");
   assert.equal(none.row(3, "housekeeping").valueColor, "warning");
   assert.equal(none.loaded.settings.housekeepingEnabled, false, "cancel does not save");
 
@@ -468,7 +468,7 @@ test("enabled without a model is shown as inactive; cancelling the picker keeps 
     global: { housekeepingEnabled: true, housekeepingModel: "openai/gpt-5-mini" },
     picks: [CANCEL],
   });
-  assert.equal(kept.row(3, "housekeeping").value, "On · openai/gpt-5-mini");
+  assert.equal(kept.row(3, "housekeeping").value, "已开启 · openai/gpt-5-mini");
   assert.deepEqual(kept.pickerStarts, ["openai/gpt-5-mini"], "picker opens on the current model");
 });
 

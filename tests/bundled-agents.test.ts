@@ -75,7 +75,7 @@ test("bundled agents load cleanly, resolve their tools, and carry only advisory 
       .sort(),
     NAMES.map((name) => `${name}.md`),
   );
-  for (const name of REMOVED) assert.throws(() => store.get(name), /Unknown or invalid/);
+  for (const name of REMOVED) assert.throws(() => store.get(name), /未知或无效/);
 
   const available = availableTools();
   for (const type of store.list()) {
@@ -159,11 +159,14 @@ test("researcher is non-delegating; tasker stays cheap-first", (t) => {
 test("bundled routing distinguishes bounded tasks from complex implementation", (t) => {
   const store = new ConfigStore(fixture(t));
   const tasker = store.get("tasker");
-  for (const term of [/coding/i, /script/i, /SQL/i, /database/i, /git/i]) {
-    assert.match(tasker.description, term);
-    assert.match(tasker.systemPrompt, term);
+  for (const [description, prompt] of [
+    [/编码/, /coding/i], [/脚本/, /script/i], [/SQL/, /SQL/i],
+    [/数据库/, /database/i], [/Git/, /git/i],
+  ]) {
+    assert.match(tasker.description, description!);
+    assert.match(tasker.systemPrompt, prompt!);
   }
-  assert.match(store.get("coder").description, /complex or long-running/i);
+  assert.match(store.get("coder").description, /复杂或耗时的/);
   assert.match(store.get("architect").systemPrompt, /bounded coding.*tasker/i);
 });
 

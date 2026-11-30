@@ -25,7 +25,7 @@ const CHECKLIST_ENTRY_TYPE = "pi-checklist";
 const PREFS_FILE = "pi-checklist.json";
 
 export const CHECKLIST_REQUIREMENTS =
-  "Requires pi-checklist ≥3.0.0 with its tools loaded and active, and task meta enabled (/checklist settings meta).";
+  "需要 pi-checklist ≥3.0.0，相关工具已加载且启用，并开启任务元数据（/checklist settings meta）。";
 
 export interface ChecklistStatus {
   eligible: boolean;
@@ -70,33 +70,33 @@ export function detectChecklistPackage(
     for (const name of CHECKLIST_TOOL_NAMES) {
       const tool = all.find((candidate) => candidate.name === name);
       if (!tool || tool.exposure === "hidden" || !active.has(name))
-        return { eligible: false, reason: `pi-checklist tool ${name} is not loaded and active` };
+        return { eligible: false, reason: `pi-checklist 工具 ${name} 尚未加载或未启用` };
       const path = tool.sourceInfo?.path;
       if (typeof path !== "string" || !isAbsolute(path))
         return {
           eligible: false,
-          reason: `${name} does not come from a pi-checklist package file`,
+          reason: `${name} 并非来自 pi-checklist 包文件`,
         };
       sources.add(realpathSync(path));
     }
     if (sources.size !== 1)
-      return { eligible: false, reason: "checklist tools come from different extensions" };
+      return { eligible: false, reason: "清单工具来自不同的扩展" };
     const pkg = owningPackage([...sources][0]!);
     if (pkg?.name !== CHECKLIST_PACKAGE)
       return {
         eligible: false,
-        reason: "checklist tools are not provided by the pi-checklist package",
+        reason: "清单工具并非由 pi-checklist 包提供",
       };
     if (!checklistVersionSupported(pkg.version))
       return {
         eligible: false,
-        reason: `pi-checklist ${typeof pkg.version === "string" ? pkg.version : "(unknown version)"} is unsupported; ≥3.0.0 is required`,
+        reason: `pi-checklist ${typeof pkg.version === "string" ? pkg.version : "（未知版本）"} 不受支持；需要 ≥3.0.0`,
       };
     return { eligible: true };
   } catch (error) {
     return {
       eligible: false,
-      reason: `could not verify pi-checklist: ${error instanceof Error ? error.message : String(error)}`,
+      reason: `无法验证 pi-checklist： ${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }
@@ -211,7 +211,7 @@ export function checklistStatus(
   if (!mirror.metaEnabled(ctx))
     return {
       eligible: false,
-      reason: "pi-checklist task meta is disabled; run /checklist settings meta",
+      reason: "pi-checklist 任务元数据未开启；请运行 /checklist settings meta",
     };
   return { eligible: true };
 }

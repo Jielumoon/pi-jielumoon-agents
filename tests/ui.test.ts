@@ -564,7 +564,7 @@ const EDIT_FIELD_ACTIONS = new Set([
 
 /** Map scripted bare field actions to decorated labels only in the main unsaved edit menu. */
 function scriptedEditChoice(title: string, options: string[], choice: string) {
-  if (!/^Edit .+ \(unsaved\)$/.test(title) || !EDIT_FIELD_ACTIONS.has(choice)) return choice;
+  if (!/^编辑 .+（未保存）$/.test(title) || !EDIT_FIELD_ACTIONS.has(choice)) return choice;
   const label = options.find((option) => option.startsWith(`${choice}: `));
   assert.ok(label, `Missing decorated field label for ${choice}`);
   return label;
@@ -582,6 +582,7 @@ function editorContext(
   options: {
     availableModels?: { provider: string; id: string; name: string }[];
     scopedModels?: string[];
+    width?: number;
   } = {},
 ) {
   const diagnostics: string[] = [];
@@ -591,7 +592,7 @@ function editorContext(
   const editors: { title: string; prefill?: string }[] = [];
   const driver = createDialogDriver({
     theme: darkTheme,
-    width: 100,
+    width: options.width ?? 100,
     choices,
     inputs,
     menuLabels: (menu) =>
@@ -599,7 +600,7 @@ function editorContext(
     resolveChoice: scriptedEditChoice,
     onMenu(menu, labels) {
       menus.push({ title: menu.title, options: labels });
-      if (menu.title === "Save scope") scopes.push(labels);
+      if (menu.title === "保存范围") scopes.push(labels);
     },
     onEditor(editor) {
       editors.push({ title: editor.title, prefill: editor.prefill });
@@ -635,7 +636,49 @@ function editorContext(
 }
 
 function unsavedMenus(menus: { title: string; options: string[] }[]) {
-  return menus.filter((menu) => /^Edit .+ \(unsaved\)$/.test(menu.title));
+  return menus.filter((menu) => /^编辑 .+（未保存）$/.test(menu.title));
+}
+
+for (const width of [32, 80, 120]) {
+  test(`代理编辑器在 ${width} 列显示中文，保存原始枚举并保留系统提示`, async () => {
+    await withFixture(async ({ root, store, body, writeWorker }) => {
+      await writeWorker({ thinkingLevel: "high" });
+      const { ctx, driver, frames } = editorContext(
+        root,
+        ["worker", "thinkingLevel", "low", "Save", "Global", undefined],
+        [],
+        { width },
+      );
+      let checkedEditor = false;
+      let checkedThinking = false;
+      driver.onChild = (component) => {
+        if (!(component instanceof DialogMenu)) return false;
+        if (component.title === "编辑 worker（未保存）") {
+          const fields = new Map(component.rows.map((row) => [row.id, row]));
+          assert.equal(fields.get("Customization")?.label, "定制方式");
+          assert.equal(fields.get("thinkingLevel")?.label, "思考级别");
+          assert.ok(["高", "低"].includes(fields.get("thinkingLevel")?.value ?? ""));
+          assert.equal(fields.get("tools.allow")?.label, "允许的工具");
+          assert.equal(fields.get("Save")?.label, "保存");
+          assert.equal(fields.get("Source")?.value, "全局");
+          checkedEditor = true;
+        }
+        if (component.title === "思考级别") {
+          assert.equal(component.rows.find((row) => row.id === "low")?.label, "低");
+          assert.equal(component.rows.find((row) => row.id === "high")?.label, "高");
+          checkedThinking = true;
+        }
+        return false;
+      };
+      await editAgentTypes(ctx, store);
+      assert.ok(checkedEditor && checkedThinking);
+      assert.equal(store.get("worker").thinkingLevel, "low");
+      assert.equal(store.get("worker").systemPrompt, body);
+      for (const frame of frames) {
+        for (const line of frame) assert.ok(visibleWidth(line) <= width, line);
+      }
+    });
+  });
 }
 
 /** Drive the model picker child by selecting values or pressing reorder keys. */
@@ -667,13 +710,13 @@ test("agent editor is a bordered two-column form and edits the prompt body in a 
     );
     await editAgentTypes(ctx, store);
     assert.equal(diagnostics.length, 1);
-    assert.match(diagnostics[0]!, /Saved/);
+    assert.match(diagnostics[0]!, /已保存/);
     assert.equal(store.get("worker")?.systemPrompt, prompt);
-    assert.equal(editors[0]?.title, "Agent systemPrompt");
-    const form = frames.find((frame) => frame[0]?.includes("Edit worker"))!;
+    assert.equal(editors[0]?.title, "代理系统提示");
+    const form = frames.find((frame) => frame[0]?.includes("编辑 worker"))!;
     assert.match(form[0]!, /^╭.*╮$/);
     assert.match(form.at(-1)!, /^╰.*╯$/);
-    assert.match(form.join("\n"), /Name +│ worker/);
+    assert.match(form.join("\n"), /名称 +│ worker/);
   });
 });
 
@@ -873,8 +916,8 @@ function assertColorPreview(
 ) {
   const preview = component.getPreview().render(160).join("\n");
   const path = expectedPath(theme, "/root/example-task", color);
-  const head = `${expectedBadge(theme, agentName, color)} ${path} ${theme.fg("accent", "[running]")} Working`;
-  assert.ok(preview.includes(`Preview: ${head}`));
+  const head = `${expectedBadge(theme, agentName, color)} ${path} ${theme.fg("accent", "[运行中]")} 正在工作`;
+  assert.ok(preview.includes(`预览：${head}`));
   assert.deepEqual(backgroundCoveredText(preview), [` ${agentName} `]);
 }
 
@@ -899,7 +942,7 @@ test("agent picker uses runtime name pills with definition colors and no bracket
         driver.theme = theme;
         let checked = false;
         driver.onChild = (component) => {
-          if (!(component instanceof DialogMenu) || component.title !== "Agent types") return false;
+          if (!(component instanceof DialogMenu) || component.title !== "代理定义") return false;
           const index = component.rows.findIndex((row) => row.id === "worker");
           assert.ok(index >= 0);
           for (const selected of [false, true]) {
@@ -1028,7 +1071,7 @@ test("renaming a type cannot overwrite an existing definition", async () => {
       ["other"],
     );
     await editAgentTypes(ctx, store);
-    assert.match(diagnostics[0]!, /already exists/);
+    assert.match(diagnostics[0]!, /已存在/);
     assert.equal(await readFile(other, "utf8"), content);
   });
 });
@@ -1071,7 +1114,7 @@ test("external invalid edit restores draft, reports diagnostics, and restarts TU
         });
       await editAgentTypes(ctx, store);
       assert.deepEqual(terminalEvents, ["stop", "start", "render"]);
-      assert.match(diagnostics[0]!, /Edit not accepted.*model/);
+      assert.match(diagnostics[0]!, /编辑无效.*model/);
       assert.equal(await readFile(file, "utf8"), original);
     });
   } finally {
@@ -1094,12 +1137,12 @@ test("frontmatter editor retries invalid YAML and preserves Markdown on save", a
     assert.equal(editors.length, 2);
     assert.equal(store.get("worker").description, "Revised");
     assert.equal(store.get("worker").systemPrompt, body);
-    assert.match(diagnostics[0]!, /Edit not accepted/);
+    assert.match(diagnostics[0]!, /编辑无效/);
   });
 });
 
-const INHERIT = "Default (inherit)";
-const UNSET = "Unset (use default policy)";
+const INHERIT = "默认（继承）";
+const UNSET = "未设置（使用默认策略）";
 
 function fieldLabels(fields: {
   name: string;
@@ -1115,13 +1158,13 @@ function fieldLabels(fields: {
     `name: ${fields.name}`,
     `description: ${fields.description}`,
     `models: ${fields.models ?? INHERIT}`,
-    "modelSuggestions: None",
-    `thinkingLevel: ${fields.thinkingLevel ?? INHERIT}`,
+    "modelSuggestions: 无",
+    `thinkingLevel: ${fields.thinkingLevel === "high" ? "高" : fields.thinkingLevel === "low" ? "低" : INHERIT}`,
     `tools.allow: ${fields.allow ?? UNSET}`,
     `tools.block: ${fields.block ?? UNSET}`,
     `color: ${fields.color ?? INHERIT}`,
-    "icon: None",
-    "systemPrompt: 5 lines · 51 characters",
+    "icon: 无",
+    "systemPrompt: 5 行 · 51 个字符",
     "Save scope",
     "Source",
     "Edit frontmatter YAML",
@@ -1167,7 +1210,7 @@ test("edit menu shows current values, ordered models, legacy scalars, and tool p
     const editMenus = unsavedMenus(menus);
     assert.deepEqual(
       editMenus.map((menu) => menu.title),
-      ["Edit worker (unsaved)", "Edit legacy (unsaved)", "Edit empty (unsaved)"],
+      ["编辑 worker（未保存）", "编辑 legacy（未保存）", "编辑 empty（未保存）"],
     );
     assert.deepEqual(
       editMenus[0]!.options,
@@ -1195,8 +1238,8 @@ test("edit menu shows current values, ordered models, legacy scalars, and tool p
       fieldLabels({
         name: "empty",
         description: "Explicit empty tools",
-        allow: "Empty list",
-        block: "Empty list",
+        allow: "空列表",
+        block: "空列表",
       }),
     );
   });
@@ -1243,10 +1286,10 @@ test("field editor prefills current values and cancelled or invalid edits keep t
     });
     assert.deepEqual(initial, [["read"], ["bash"], ["bash", "edit"]]);
     assert.deepEqual(editors, [
-      { title: "Agent name", prefill: "worker" },
-      { title: "Agent name", prefill: "renamed" },
-      { title: "Agent description", prefill: "Worker" },
-      { title: "Agent name", prefill: "renamed" },
+      { title: "代理名称", prefill: "worker" },
+      { title: "代理名称", prefill: "renamed" },
+      { title: "代理简介", prefill: "Worker" },
+      { title: "代理名称", prefill: "renamed" },
     ]);
     assert.equal(diagnostics.length, 2);
     assert.deepEqual(
@@ -1284,15 +1327,15 @@ test("agent save shows warning-colored changes for edited and new drafts, cleari
     );
     const saves: { value?: string; valueColor?: string }[] = [];
     driver.onChild = (component) => {
-      if (component instanceof DialogMenu && component.title.startsWith("Edit ")) {
+      if (component instanceof DialogMenu && component.title.startsWith("编辑 ")) {
         const save = component.rows.find((row) => row.id === "Save")!;
-        assert.equal(save.label, "Save");
+        assert.equal(save.label, "保存");
         saves.push({ value: save.value, valueColor: save.valueColor });
         component.handleInput("\x1b[F");
         const rendered = component.render(100).join("\n");
         if (save.value) {
-          assert.match(stripTerminalSequences(rendered), /Save\s+│ \(changes\)/);
-          assert.ok(rendered.includes(darkTheme.fg("warning", "(changes)")));
+          assert.match(stripTerminalSequences(rendered), /保存\s+│ （有修改）/);
+          assert.ok(rendered.includes(darkTheme.fg("warning", "（有修改）")));
         }
       }
       return false;
@@ -1301,10 +1344,10 @@ test("agent save shows warning-colored changes for edited and new drafts, cleari
     assert.deepEqual(saves, [
       { value: "", valueColor: undefined },
       { value: "", valueColor: undefined },
-      { value: "(changes)", valueColor: "warning" },
+      { value: "（有修改）", valueColor: "warning" },
       { value: "", valueColor: undefined },
       { value: "", valueColor: undefined },
-      { value: "(changes)", valueColor: "warning" },
+      { value: "（有修改）", valueColor: "warning" },
     ]);
   });
 });
@@ -1420,7 +1463,7 @@ test("custom icon editor validates, cancels, saves, prefills, and removes option
       return context;
     };
     const invalid = await run(["worker", "icon", "Cancel", undefined], ["nf-fa-code"]);
-    assert.match(invalid.diagnostics.join("\n"), /icon must be/);
+    assert.match(invalid.diagnostics.join("\n"), /icon 必须是/);
     assert.equal(store.get("worker").icon, undefined);
     await run(["worker", "icon", "Cancel", undefined], ["\uf121"]);
     assert.equal(store.get("worker").icon, undefined);
@@ -1449,7 +1492,7 @@ test("model suggestion editor shows sanitized names and preserves them across ca
     const editMenus = unsavedMenus(menus);
     assert.ok(editMenus.every((menu) => menu.options.includes(shown)));
     assert.ok(editMenus[2]!.options.includes("description: Revised description"));
-    assert.equal(editors[0]?.title, "Agent modelSuggestions (one display name per line)");
+    assert.equal(editors[0]?.title, "代理模型建议（每行一个显示名称）");
     assert.equal(editors[0]?.prefill, suggestions.map(sanitizeText).join("\n"));
     assert.deepEqual(store.get("worker").modelSuggestions, suggestions);
   });
@@ -1469,7 +1512,7 @@ test("model suggestion edits save display names, reject duplicates, empty clears
     const persisted = () => readFile(store.get("worker").filePath!, "utf8");
 
     const duplicate = await run(["worker", "modelSuggestions", "Cancel", undefined], ["GPT\nGPT"]);
-    assert.match(duplicate.diagnostics.join("\n"), /duplicate/);
+    assert.match(duplicate.diagnostics.join("\n"), /重复/);
     assert.ok(
       unsavedMenus(duplicate.menus).at(-1)!.options.includes("modelSuggestions: Claude Opus, GPT"),
     );
@@ -1515,6 +1558,53 @@ async function bundledFixture() {
   return { root, agentDir, bundledDir, store, body };
 }
 
+test("恢复项目定制会明确提示退回全局定义，并保留全局系统提示", async () => {
+  const fixture = await bundledFixture();
+  try {
+    const globalPath = join(userAgentsDir(fixture.agentDir), "coder.md");
+    const globalDefinition = serializeAgentType({
+      name: "coder", description: "我的全局定义", systemPrompt: "Keep my global prompt.\n",
+    });
+    await writeFile(globalPath, globalDefinition);
+    const projectDir = join(fixture.root, ".pi", "agent", "subagent-manager", "agents");
+    await mkdir(projectDir, { recursive: true });
+    const projectPath = join(projectDir, "coder.yml");
+    await writeFile(projectPath, "thinkingLevel: low\n");
+    const store = new ConfigStore({
+      cwd: fixture.root, agentDir: fixture.agentDir,
+      bundledDir: fixture.bundledDir, includeProject: true,
+    });
+    assert.equal(store.get("coder").baseSource, "user");
+    const { ctx, driver } = editorContext(fixture.root, [
+      "coder", "Reset to bundled", "reset", undefined,
+    ]);
+    let checkedConfirmation = false;
+    driver.onChild = (component) => {
+      if (!(component instanceof DialogMenu)) return false;
+      if (component.title.startsWith("编辑 coder")) {
+        const reset = component.rows.find((row) => row.id === "Reset to bundled")!;
+        assert.equal(reset.label, "恢复基础定义");
+        assert.match(reset.help!, /上层来源/);
+      }
+      if (component.title === "恢复 coder 的基础定义？") {
+        const reset = component.rows.find((row) => row.id === "reset")!;
+        assert.ok(reset.help!.includes(projectPath));
+        assert.match(reset.help!, /恢复全局定义/);
+        checkedConfirmation = true;
+      }
+      return false;
+    };
+    await editAgentTypes(ctx, store);
+    assert.ok(checkedConfirmation);
+    assert.equal(store.get("coder").source, "user");
+    assert.equal(store.get("coder").systemPrompt, "Keep my global prompt.\n");
+    assert.equal(await readFile(globalPath, "utf8"), globalDefinition);
+    await assert.rejects(readFile(projectPath), { code: "ENOENT" });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
 test("agent browser shows only the live runtime resolution beneath the description", async () => {
   const fixture = await bundledFixture();
   try {
@@ -1534,9 +1624,9 @@ test("agent browser shows only the live runtime resolution beneath the descripti
       assert.ok(lines);
       const descriptionIndex = lines.findIndex((line) => line.includes("Bundled coder"));
       const detail = lines[descriptionIndex + 1]!;
-      assert.ok(detail.includes(model ? `Model: ${model} · thinking: high` : "Model: unavailable"));
-      assert.equal(detail.indexOf("Model:"), lines[descriptionIndex]!.indexOf("Bundled coder"));
-      assert.equal(lines.filter((line) => line.includes("Model:")).length, 1);
+      assert.ok(detail.includes(model ? `模型：${model} · 思考：高` : "模型：不可用"));
+      assert.equal(detail.indexOf("模型："), lines[descriptionIndex]!.indexOf("Bundled coder"));
+      assert.equal(lines.filter((line) => line.includes("模型：")).length, 1);
     }
     assert.deepEqual(resolvedTypes, ["coder", "coder", "coder"]);
     const settingsContext = editorContext(fixture.root, ["types", undefined, undefined]);
@@ -1550,12 +1640,12 @@ test("agent browser shows only the live runtime resolution beneath the descripti
     });
     assert.ok(
       settingsContext.frames.some((frame) =>
-        frame.some((line) => line.includes("Model: provider/settings · thinking: low")),
+        frame.some((line) => line.includes("模型：provider/settings · 思考：低")),
       ),
     );
     const { ctx, frames } = editorContext(fixture.root, [undefined]);
     await editAgentTypes(ctx, fixture.store);
-    assert.ok(frames.some((frame) => frame.some((line) => line.includes("Model: unavailable"))));
+    assert.ok(frames.some((frame) => frame.some((line) => line.includes("模型：不可用"))));
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
   }
@@ -1571,11 +1661,11 @@ test("bundled tweak-settings saves a sparse .yml and locks prompt and name", asy
     };
     const locked = await run(["coder", "override", "systemPrompt", "name", "Cancel", undefined]);
     assert.equal(locked.editors.length, 0);
-    assert.match(locked.diagnostics.join("\n"), /bundled definition/);
-    assert.match(locked.diagnostics.join("\n"), /cannot rename/);
+    assert.match(locked.diagnostics.join("\n"), /内置定义/);
+    assert.match(locked.diagnostics.join("\n"), /不能重命名/);
     assert.deepEqual(await readdir(userAgentsDir(fixture.agentDir)), []);
     assert.ok(
-      locked.menus.some((menu) => menu.title === "Customize coder"),
+      locked.menus.some((menu) => menu.title === "定制 coder"),
       "mode picker appears before any setting can change",
     );
 
@@ -1618,7 +1708,7 @@ test("Reset to bundled deletes the override and restores the shipped agent", asy
     assert.ok(kept.menus.some((m) => m.options.includes("Reset to bundled")));
     assert.deepEqual(await readdir(userAgentsDir(fixture.agentDir)), ["coder.yml"]);
     const reset = await run(["coder", "Reset to bundled", "reset", undefined]);
-    assert.match(reset.diagnostics.join("\n"), /Reset coder/);
+    assert.match(reset.diagnostics.join("\n"), /已恢复 coder/);
     assert.deepEqual(await readdir(userAgentsDir(fixture.agentDir)), []);
     assert.equal(fixture.store.get("coder").thinkingLevel, "high");
     assert.equal(fixture.store.get("coder").source, "bundled");
@@ -1706,7 +1796,7 @@ test("nested tool pickers use the settings draft policy and freshly fetch sessio
       pickers++;
       assert.match(
         stripTerminalSequences(component.render(100)[1]!),
-        /list is not used until Tool Filtering/,
+      /只有将工具策略/,
       );
       assert.ok(
         component.getCurrentItems().some((item) => item.value === `tool:inactive_${pickers}`),
@@ -1809,7 +1899,7 @@ test("existing overlays are clean until edited and reverting a setting restores 
   const captureSaveValues = (context: ReturnType<typeof editorContext>) => {
     const values: string[] = [];
     context.driver.onChild = (component) => {
-      if (component instanceof DialogMenu && component.title.startsWith("Edit ")) {
+      if (component instanceof DialogMenu && component.title.startsWith("编辑 ")) {
         values.push(component.rows.find((row) => row.id === "Save")!.value ?? "");
       }
       return false;
@@ -1828,7 +1918,7 @@ test("existing overlays are clean until edited and reverting a setting restores 
     ]);
     const firstValues = captureSaveValues(first);
     await editAgentTypes(first.ctx, fixture.store);
-    assert.deepEqual(firstValues, ["", "(changes)"]);
+    assert.deepEqual(firstValues, ["", "（有修改）"]);
     const unchanged = editorContext(fixture.root, ["coder", "Cancel", undefined]);
     const unchangedValues = captureSaveValues(unchanged);
     await editAgentTypes(unchanged.ctx, fixture.store);
@@ -1843,7 +1933,7 @@ test("existing overlays are clean until edited and reverting a setting restores 
     ]);
     const resetValues = captureSaveValues(reset);
     await editAgentTypes(reset.ctx, fixture.store);
-    assert.deepEqual(resetValues, ["", "(changes)"]);
+    assert.deepEqual(resetValues, ["", "（有修改）"]);
     assert.equal(await readFile(fixture.store.get("coder").filePath!, "utf8"), "{}\n");
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
@@ -1882,13 +1972,13 @@ test("sparse agent settings show saved scope dots and the full source cascade", 
     let sourceHelp = "";
     context.driver.onChild = (component) => {
       if (!(component instanceof DialogMenu)) return false;
-      if (component.title === "Agent types")
+      if (component.title === "代理定义")
         sourceHelp = component.rows.find((row) => row.id === "coder")!.help!;
-      if (component.title.startsWith("Edit coder")) edits.push(component);
+      if (component.title.startsWith("编辑 coder")) edits.push(component);
       return false;
     };
     await editAgentTypes(context.ctx, store);
-    assert.match(sourceHelp, /^bundled → user → project/);
+    assert.match(sourceHelp, /^内置 → 全局 → 当前项目/);
     for (const path of [join(fixture.bundledDir, "coder.md"), globalPath, projectPath])
       assert.ok(sourceHelp.includes(path));
     assert.equal(edits.length, 2);
@@ -1908,9 +1998,9 @@ test("sparse agent settings show saved scope dots and the full source cascade", 
       assert.equal(dots("tools.block"), "  ●");
       assert.equal(dots("description"), "   ", "inherited fields have no dots");
       assert.equal(dots("systemPrompt"), "   ");
-      assert.equal(menu.rows.find((row) => row.id === "Source")!.value, "bundled → user → project");
+      assert.equal(menu.rows.find((row) => row.id === "Source")!.value, "内置 → 全局 → 当前项目");
     }
-    assert.ok(context.frames.some((frame) => frame.join("\n").includes("Current Project")));
+    assert.ok(context.frames.some((frame) => frame.join("\n").includes("当前项目")));
     const settings = store.getSettingsOverride("coder", "user")!;
     settings.thinkingLevel = "off";
     const layers = store.getLayers("coder");
@@ -1929,7 +2019,7 @@ test("sparse agent settings show saved scope dots and the full source cascade", 
       ["bundled", "user"],
     );
     assert.equal(untrusted.getSettingsOverride("coder", "project"), undefined);
-    assert.throws(() => untrusted.getLayers("missing"), /Unknown or invalid/);
+    assert.throws(() => untrusted.getLayers("missing"), /未知或无效/);
     await rm(projectPath);
     await rm(globalPath);
     store.reload();

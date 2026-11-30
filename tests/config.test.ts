@@ -90,9 +90,10 @@ test("parser rejects malformed frontmatter and invalid field values", () => {
     assert.throws(() => parseAgentType(content, "bad.md"), /bad\.md:/);
   assert.throws(
     () => parseAgentType(markdown("unknown: true\n")),
-    /Unknown frontmatter field: unknown/,
+    /未知的元数据字段： unknown/,
   );
   assert.throws(() => parseAgentType(markdown("model: &m provider/id\ncolor: *m\n")), /alias/i);
+  assert.throws(() => parseAgentType("---\n[]\n---\n"), /元数据 必须是键值映射/);
   assert.throws(() => parseAgentType("---\nname: valid\ndescription: ''\n---\n"), /description/);
   for (const name of ["../escape", "a/b", '""', "null", "123", "a.b"])
     assert.throws(() => parseAgentType(markdown("", name)), /name/);
@@ -175,11 +176,11 @@ test("selectTools modes ignore irrelevant lists and deduplicate available names 
   for (const mode of ["allowed", "all-except-blocked"] as const)
     assert.throws(
       () => selectTools({ block: ["missing"] }, available, mode),
-      /Unavailable tool name: missing/,
+      /不可用的工具名： missing/,
     );
   assert.throws(
     () => selectTools({ allow: ["missing"] }, available, "allowed"),
-    /Unavailable tool name: missing/,
+    /不可用的工具名： missing/,
   );
 });
 
@@ -199,22 +200,22 @@ test("precedence, source, filePath, trust switch and defensive copies", (t) => {
   store.list()[0].description = "changed";
   assert.equal(store.get("example").description, "project");
   assert.equal(new ConfigStore({ ...f, includeProject: false }).get("example").source, "user");
-  assert.throws(() => store.get("missing"), /Unknown or invalid/);
+  assert.throws(() => store.get("missing"), /未知或无效/);
 
   // Duplicate names within one layer fail closed; a higher layer still wins.
   writeFileSync(join(f.bundledDir, "worker.md"), markdown("", "worker"));
   for (const file of ["worker-a.md", "worker-b.md"])
     writeFileSync(join(f.user, file), markdown("", "worker"));
   store.reload();
-  assert.throws(() => store.get("worker"), /Unknown or invalid/);
+  assert.throws(() => store.get("worker"), /未知或无效/);
   assert.equal(store.diagnostics.length, 1);
-  assert.match(store.diagnostics[0], /Duplicate agent name.*worker/);
+  assert.match(store.diagnostics[0], /重复的代理名称.*worker/);
   writeFileSync(join(f.project, "worker.md"), markdown("", "worker"));
   store.reload();
   assert.equal(store.get("worker").source, "project");
   assert.throws(
     () => new ConfigStore({ ...f, includeProject: false }).get("worker"),
-    /Unknown or invalid/,
+    /未知或无效/,
   );
 });
 
@@ -229,7 +230,7 @@ test("malformed overrides block both filename and declared name while other file
   assert.throws(() => store.get("other"));
   assert.equal(store.get("good").source, "project");
   assert.equal(store.diagnostics.length, 1);
-  assert.match(store.diagnostics[0], /Unknown frontmatter field/);
+  assert.match(store.diagnostics[0], /未知的元数据字段/);
   rmSync(join(f.project, "example.md"));
   store.reload();
   assert.equal(store.get("example").source, "bundled");
@@ -254,7 +255,7 @@ test("legacy agent directories (including symlinked ones) are ignored", (t) => {
   writeFileSync(join(f.projectLegacy, "broken.md"), ":\n  [");
   const store = new ConfigStore({ ...f, includeProject: true });
   assert.equal(store.get("example").filePath, join(f.bundledDir, "example.md"));
-  assert.throws(() => store.get("legacy-only"), /Unknown or invalid/);
+  assert.throws(() => store.get("legacy-only"), /未知或无效/);
   assert.deepEqual(store.diagnostics, []);
 
   const outside = join(f.agentDir, "outside-package");
@@ -265,7 +266,7 @@ test("legacy agent directories (including symlinked ones) are ignored", (t) => {
     symlinkSync(outside, legacy);
   }
   store.reload();
-  assert.throws(() => store.get("hijack"), /Unknown or invalid/);
+  assert.throws(() => store.get("hijack"), /未知或无效/);
   assert.equal(store.get("example").source, "bundled");
   assert.deepEqual(store.diagnostics, []);
 });
@@ -309,7 +310,7 @@ test("saves write canonical storage, keep existing filenames, and never touch bu
   assert.throws(() => store.save({ ...definition, color: "red" } as AgentType, "user"));
   assert.throws(
     () => new ConfigStore({ ...f, includeProject: false }).save(definition, "project"),
-    /not enabled\/trusted/,
+    /未启用或项目未受信任/,
   );
 });
 
@@ -319,18 +320,18 @@ test("symlink definitions fail closed and symlink save destinations are rejected
   symlinkSync(join(f.bundledDir, "example.md"), join(f.user, "example.md"));
   const store = new ConfigStore({ ...f, includeProject: false });
   assert.throws(() => store.get("example"));
-  assert.throws(() => store.save(definition, "user"), /Unsafe symlink path/);
+  assert.throws(() => store.save(definition, "user"), /不安全的符号链接路径/);
 
   rmSync(join(f.user, "example.md"));
   symlinkSync(join(f.user, "missing.md"), join(f.user, "worker.md"));
-  assert.throws(() => store.save({ ...definition, name: "worker" }, "user"), /Unsafe symlink path/);
+  assert.throws(() => store.save({ ...definition, name: "worker" }, "user"), /不安全的符号链接路径/);
 
   rmSync(f.user, { recursive: true });
   symlinkSync(join(f.agentDir, "missing-agents"), f.user);
   store.reload();
   assert.throws(() => store.get("example"));
-  assert.match(store.diagnostics.join("\n"), /Unsafe symlink path/);
-  assert.throws(() => store.save(definition, "user"), /Unsafe symlink path/);
+  assert.match(store.diagnostics.join("\n"), /不安全的符号链接路径/);
+  assert.throws(() => store.save(definition, "user"), /不安全的符号链接路径/);
 
   rmSync(f.user);
   mkdirSync(f.user);
@@ -338,8 +339,8 @@ test("symlink definitions fail closed and symlink save destinations are rejected
   symlinkSync(f.bundledDir, f.project);
   const trusted = new ConfigStore({ ...f, includeProject: true });
   assert.throws(() => trusted.get("example"));
-  assert.match(trusted.diagnostics.join("\n"), /Unsafe symlink path/);
-  assert.throws(() => trusted.save(definition, "project"), /Unsafe symlink path/);
+  assert.match(trusted.diagnostics.join("\n"), /不安全的符号链接路径/);
+  assert.throws(() => trusted.save(definition, "project"), /不安全的符号链接路径/);
 });
 
 test("settings overrides parse, reject bodies, and round-trip sparse fields", () => {
@@ -432,11 +433,11 @@ test("override conflicts fail closed without dropping other agents", (t) => {
   writeFileSync(join(f.user, "orphan.yml"), "description: No base\n");
   write(f.user, "good.md", { name: "good", description: "Good fork" });
   const store = new ConfigStore({ ...f, includeProject: false });
-  assert.throws(() => store.get("example"), /Unknown or invalid/);
-  assert.throws(() => store.get("orphan"), /Unknown or invalid/);
+  assert.throws(() => store.get("example"), /未知或无效/);
+  assert.throws(() => store.get("orphan"), /未知或无效/);
   assert.equal(store.get("good").description, "Good fork");
-  assert.match(store.diagnostics.join("\n"), /not both/);
-  assert.match(store.diagnostics.join("\n"), /no base agent/);
+  assert.match(store.diagnostics.join("\n"), /只能保留一个/);
+  assert.match(store.diagnostics.join("\n"), /找不到名为/);
 });
 
 test("saveOverride writes sparse .yml and removeCustomization restores the base", (t) => {
@@ -455,7 +456,7 @@ test("saveOverride writes sparse .yml and removeCustomization restores the base"
   assert.equal(store.get("example").color, "accent");
   assert.throws(
     () => store.saveOverride("example", { ...saved, name: "renamed" }, "user", saved),
-    /cannot rename/,
+    /不能重命名/,
   );
   store.removeCustomization("example", "user");
   assert.equal(store.get("example").thinkingLevel, "high");

@@ -18,7 +18,7 @@ export const AGENT_LOADERS: Record<
   }
 > = {
   circle: {
-    label: "Circle",
+    label: "圆环",
     requiresNerdFont: true,
     // Nerd Fonts md-circle-slice-1..8, check-circle, pause-circle, close-circle, stop-circle.
     frames: Array.from({ length: 8 }, (_, index) => String.fromCodePoint(0xf0a9e + index)),
@@ -30,14 +30,14 @@ export const AGENT_LOADERS: Record<
     },
   },
   braille: {
-    label: "Braille",
+    label: "盲文",
     requiresNerdFont: false,
     frames: Array.from("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"),
     interval: 120,
     states: { completed: "✓", paused: "Ⅱ", failed: "×", stopped: "■" },
   },
   hourglass: {
-    label: "Hourglass",
+    label: "沙漏",
     requiresNerdFont: true,
     // Nerd Fonts fa-hourglass-start/half/end, check-square, pause, times-circle, stop.
     frames: ["\uf251", "\uf252", "\uf253"],
@@ -46,19 +46,19 @@ export const AGENT_LOADERS: Record<
   // Compact ASCII palettes inspired by cli-spinners line, star2 and toggle13.
   // https://github.com/sindresorhus/cli-spinners/blob/main/spinners.json
   ascii: {
-    label: "ASCII",
+    label: "ASCII 旋转",
     requiresNerdFont: false,
     frames: ["|", "/", "-", "\\"],
     states: { completed: "+", paused: "=", failed: "!", stopped: "#" },
   },
   "ascii-star": {
-    label: "ASCII Star",
+    label: "ASCII 星形",
     requiresNerdFont: false,
     frames: ["+", "x", "*"],
     states: { completed: "+", paused: "=", failed: "!", stopped: "#" },
   },
   "ascii-pulse": {
-    label: "ASCII Pulse",
+    label: "ASCII 脉冲",
     requiresNerdFont: false,
     frames: ["=", "*", "-"],
     states: { completed: "+", paused: "=", failed: "!", stopped: "#" },

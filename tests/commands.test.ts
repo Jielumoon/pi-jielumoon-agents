@@ -163,7 +163,7 @@ test("agents command defaults to settings and saved settings persist and reach t
   await withCommands(async ({ command, ctx, hooks, renders, replies, cwd }) => {
     replies.push("maxLevels", "5", "modelSelection", "pick-first-available", "save");
     await command.handler("", ctx);
-    assert.match(renders[0]!.join("\n"), /Agents settings/);
+    assert.match(renders[0]!.join("\n"), /子代理设置/);
     const { settings } = loadManagerSettings({ cwd, agentDir: cwd, includeProject: false });
     assert.equal(settings.maxLevels, 5);
     assert.equal(settings.modelSelection, "pick-first-available");
@@ -343,7 +343,7 @@ test("dialog subcommands decline RPC mode without opening a dialog", async () =>
     for (const args of ["", "settings", "tree"]) await command.handler(args, ctx);
     assert.equal(notifications.filter((text) => text.includes("TUI mode")).length, 3);
     await command.handler("import", ctx);
-    assert.match(notifications.at(-1)!, /Agent import requires TUI mode/);
+    assert.match(notifications.at(-1)!, /导入代理需要交互式终端界面/);
     assert.equal(renders.length, 0);
   });
 });

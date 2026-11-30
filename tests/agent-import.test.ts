@@ -170,7 +170,7 @@ test("non-TUI does not mark onboarding or send a model turn", async (t) => {
     assert.equal(importWasOffered(f.agentDir), false);
     assert.equal(await f.run(false), false);
     assert.equal(f.messages.length + f.selectCalls.length, 0);
-    assert.match(f.notices.at(-1)!, /TUI mode/);
+    assert.match(f.notices.at(-1)!, /交互式终端界面/);
   }
 });
 
@@ -197,9 +197,19 @@ test("symlinked onboarding state fails closed without touching its target", asyn
   const target = join(f.root, "target");
   writeFileSync(target, "untouched");
   symlinkSync(target, join(manager, ".import-offered"));
-  assert.throws(() => importWasOffered(f.agentDir), /symlink/);
-  assert.throws(() => markImportOffered(f.agentDir), /symlink/);
+  assert.throws(() => importWasOffered(f.agentDir), /不安全的导入状态符号链接/);
+  assert.throws(() => markImportOffered(f.agentDir), /不安全的导入状态符号链接/);
   assert.equal(await f.run(), false);
   assert.equal(readFileSync(target, "utf8"), "untouched");
+  assert.equal(f.messages.length, 0);
+});
+
+test("导入状态标记为目录时显示中文错误且不启动模型", async (t) => {
+  const f = fixture(t);
+  mkdirSync(join(f.agentDir, "subagent-manager", ".import-offered"), { recursive: true });
+  assert.throws(() => importWasOffered(f.agentDir), /导入状态标记必须是普通文件/);
+  assert.throws(() => markImportOffered(f.agentDir), /导入状态标记必须是普通文件/);
+  assert.equal(await f.run(), false);
+  assert.match(f.notices.join("\n"), /导入状态标记必须是普通文件/);
   assert.equal(f.messages.length, 0);
 });

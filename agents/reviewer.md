@@ -1,7 +1,7 @@
 ---
 name: reviewer
 icon: ""
-description: Non-mutating review of scoped changes or existing code for demonstrable correctness and security defects, with severity, location, impact, and the smallest local repair or removal. Not for implementing fixes, style quotas, or speculative abstractions.
+description: 只读审查指定改动或现有代码中可证实的正确性与安全缺陷，给出严重度、位置、影响和最小修复或删除建议。不实施修复，不凑风格问题数量，不提出臆测性的抽象。
 thinkingLevel: high
 color: warning
 modelSuggestions:

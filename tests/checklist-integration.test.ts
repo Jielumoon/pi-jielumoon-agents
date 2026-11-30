@@ -105,8 +105,8 @@ test("detection requires reachable checklist tools from the real pi-checklist pa
     return status.reason!;
   };
   // Missing / hidden / inactive tools.
-  assert.match(reason(fakePi([])), /checklist_create is not loaded and active/);
-  assert.match(reason(fakePi(checklistTools(good).slice(0, 2))), /checklist_update is not loaded/);
+  assert.match(reason(fakePi([])), /checklist_create 尚未加载或未启用/);
+  assert.match(reason(fakePi(checklistTools(good).slice(0, 2))), /checklist_update 尚未加载/);
   assert.match(
     reason(
       fakePi(
@@ -119,16 +119,16 @@ test("detection requires reachable checklist tools from the real pi-checklist pa
         }),
       ),
     ),
-    /checklist_read is not loaded/,
+    /checklist_read 尚未加载/,
   );
   assert.match(
     reason(fakePi(checklistTools(good), ["checklist_create", "checklist_read"])),
-    /checklist_update is not loaded/,
+    /checklist_update 尚未加载/,
   );
   // Origin problems.
   assert.match(
     reason(fakePi(checklistTools(good, { checklist_read: { name: "checklist_read" } }))),
-    /does not come from a pi-checklist package file/,
+    /并非来自 pi-checklist 包文件/,
   );
   assert.match(
     reason(
@@ -138,7 +138,7 @@ test("detection requires reachable checklist tools from the real pi-checklist pa
         }),
       ),
     ),
-    /does not come from/,
+    /并非来自/,
   );
   assert.match(
     reason(
@@ -148,7 +148,7 @@ test("detection requires reachable checklist tools from the real pi-checklist pa
         }),
       ),
     ),
-    /does not come from/,
+    /并非来自/,
   );
   const other = installPackage(root, "other", { name: "pi-checklist", version: "3.0.0" });
   assert.match(
@@ -159,30 +159,30 @@ test("detection requires reachable checklist tools from the real pi-checklist pa
         }),
       ),
     ),
-    /different extensions/,
+    /来自不同的扩展/,
   );
   // Look-alike tools from another package are not pi-checklist.
   const imposter = installPackage(root, "imposter", { name: "not-pi-checklist", version: "9.0.0" });
   assert.match(
     reason(fakePi(checklistTools(imposter))),
-    /not provided by the pi-checklist package/,
+    /并非由 pi-checklist 包提供/,
   );
   // Versions.
   for (const version of ["2.9.9", "3.0.0-rc.1", "3", 3, undefined]) {
     const file = installPackage(root, `v-${String(version)}`, { name: "pi-checklist", version });
     assert.match(
       reason(fakePi(checklistTools(file))),
-      /unsupported; ≥3\.0\.0 is required/,
+      /不受支持；需要 ≥3\.0\.0/,
       String(version),
     );
   }
   assert.match(
     reason(fakePi(checklistTools(installPackage(root, "bad-json", "{not json")))),
-    /could not verify pi-checklist/,
+    /无法验证 pi-checklist/,
   );
   assert.match(
     reason(fakePi(checklistTools(installPackage(root, "array-json", "[]")))),
-    /not provided by the pi-checklist package/,
+    /并非由 pi-checklist 包提供/,
   );
   assert.match(
     reason({
@@ -191,11 +191,11 @@ test("detection requires reachable checklist tools from the real pi-checklist pa
       },
       getActiveTools: () => [],
     } as never),
-    /could not verify pi-checklist: boom/,
+    /无法验证 pi-checklist： boom/,
   );
   assert.match(
     reason(fakePi(checklistTools(join(root, "missing", "index.ts")))),
-    /could not verify pi-checklist/,
+    /无法验证 pi-checklist/,
   );
 });
 

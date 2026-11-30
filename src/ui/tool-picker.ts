@@ -39,10 +39,10 @@ export function toolPolicyNotice(
   policy: ToolFilteringMode,
 ): string | undefined {
   if (field === "allow" && policy !== "allowed") {
-    return "Allow list is not used until Tool Filtering policy is changed to Allowed (except blocked).";
+    return "只有将工具策略改为「仅允许清单内工具（排除禁用项）」后，允许列表才会生效。";
   }
   if (field === "block" && policy === "all") {
-    return "Block list is not used until Tool Filtering policy is changed from All.";
+    return "只有将工具策略从「允许所有工具」改为其他策略后，禁用列表才会生效。";
   }
   return undefined;
 }
@@ -57,7 +57,7 @@ function mcpServerOf(name: string): string | undefined {
 }
 
 export class ToolPickerComponent extends Container {
-  private readonly searchInput = new Input({ placeholder: "Search tools" });
+  private readonly searchInput = new Input({ placeholder: "搜索工具" });
   private selectList = new SelectList([], 1, getSelectListTheme(), LAYOUT);
   private currentItems: ToolItem[] = [];
   private readonly tools: SessionTool[];
@@ -118,8 +118,8 @@ export class ToolPickerComponent extends Container {
       theme.fg(
         "muted",
         this.draft === undefined
-          ? "Unset (use default policy). Select tools to create a list."
-          : `${this.draft.length} selected · selected tools first · type to search`,
+          ? "未设置（使用默认策略）。勾选工具可创建列表。"
+          : `已选 ${this.draft.length} 项 · 已选工具优先 · 输入文字搜索`,
       ),
       ...this.searchInput.render(inner),
     ];
@@ -129,13 +129,13 @@ export class ToolPickerComponent extends Container {
     for (const item of this.currentItems) {
       if (item.group !== previous) {
         if (
-          item.group === "Actions" &&
-          !this.currentItems.some((row) => row.group === "Session tools · A–Z")
+          item.group === "操作" &&
+          !this.currentItems.some((row) => row.group === "会话工具 · A–Z")
         ) {
           displayRows.push(
             this.tools.length
-              ? "No unselected matching tools"
-              : "No tools available in this session",
+              ? "没有未选中的匹配工具"
+              : "当前会话没有可用工具",
           );
         }
         displayRows.push(item.group);
@@ -158,9 +158,9 @@ export class ToolPickerComponent extends Container {
       theme,
       width,
       height,
-      field === "allow" ? "Allowed tools" : "Blocked tools",
+      field === "allow" ? "允许的工具" : "禁用的工具",
       [...header, ...rows].map((line) => ` ${line}`),
-      "↑↓ select · Enter toggle/action · ←→ collapse/expand MCP · Ctrl+S done · Esc cancel",
+      "↑↓ 选择 · Enter 切换／执行 · ←→ 收起／展开 MCP · Ctrl+S 完成 · Esc 取消",
     );
   }
 
@@ -230,8 +230,8 @@ export class ToolPickerComponent extends Container {
       label: `[${checked ? "x" : " "}] ${dialogText(name)}`,
       description: this.byName.has(name)
         ? dialogText(this.byName.get(name)!.description)
-        : "unavailable in current session · preserved",
-      group: checked ? "Selected tools" : "Session tools · A–Z",
+        : "当前会话不可用 · 已保留",
+      group: checked ? "已选工具" : "会话工具 · A–Z",
     });
     const searching = this.query.trim().length > 0;
     const groups = new Map<string, string[]>();
@@ -277,8 +277,8 @@ export class ToolPickerComponent extends Container {
         {
           value: `group:${key}`,
           label: `${open ? "▾" : "▸"} [${mark}] ${dialogText(key)}`,
-          description: `${on}/${all.length} tools · ${open ? "← collapse" : "→ expand"}`,
-          group: "Session tools · A–Z",
+          description: `${on}/${all.length} 项工具 · ${open ? "← 收起" : "→ 展开"}`,
+          group: "会话工具 · A–Z",
         },
       ];
       if (open) {
@@ -286,7 +286,7 @@ export class ToolPickerComponent extends Container {
           if (searching && !matchedNames.has(n)) continue;
           const item = toolItem(n, selected.has(n));
           item.label = `    ${item.label}`;
-          item.group = "Session tools · A–Z";
+          item.group = "会话工具 · A–Z";
           items.push(item);
         }
       }
@@ -298,27 +298,27 @@ export class ToolPickerComponent extends Container {
       ...rows.flatMap((row) => row.items),
       {
         value: "action:done",
-        label: "Done",
-        description: "Apply this list to the agent draft",
-        group: "Actions",
+        label: "完成",
+        description: "将此列表应用到代理草稿",
+        group: "操作",
       },
       {
         value: "action:empty",
-        label: "Empty list",
-        description: "Set an explicit empty list",
-        group: "Actions",
+        label: "空列表",
+        description: "设为明确的空列表",
+        group: "操作",
       },
       {
         value: "action:unset",
-        label: "Unset (use default policy)",
-        description: "Remove the explicit list",
-        group: "Actions",
+        label: "未设置（使用默认策略）",
+        description: "移除指定列表",
+        group: "操作",
       },
       {
         value: "action:cancel",
-        label: "Cancel",
-        description: "Discard tool list changes",
-        group: "Actions",
+        label: "取消",
+        description: "丢弃工具列表修改",
+        group: "操作",
       },
     ];
     const list = new SelectList(
@@ -328,7 +328,7 @@ export class ToolPickerComponent extends Container {
       LAYOUT,
     );
     const preferred = focusResult
-      ? this.currentItems.findIndex((row) => row.group === "Session tools · A–Z")
+      ? this.currentItems.findIndex((row) => row.group === "会话工具 · A–Z")
       : this.currentItems.findIndex((row) => row.value === selectedValue);
     list.setSelectedIndex(
       preferred >= 0
@@ -378,7 +378,7 @@ export async function editToolSelection(
 ): Promise<readonly string[] | undefined | typeof TOOL_EDITOR_CANCEL> {
   if (ctx.mode !== "tui") {
     if (ctx.hasUI)
-      ctx.ui.notify("Tool selection requires interactive TUI mode; draft unchanged.", "warning");
+      ctx.ui.notify("工具选择需要交互式终端界面；草稿未改动。", "warning");
     return TOOL_EDITOR_CANCEL;
   }
   return ctx.ui.custom<readonly string[] | undefined | typeof TOOL_EDITOR_CANCEL>(

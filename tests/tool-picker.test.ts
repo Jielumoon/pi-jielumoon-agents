@@ -81,7 +81,7 @@ test("saved unavailable entries remain checked across search and save; names can
     initial: ["unavailable", "unavailable", "action:done"],
     tools: [{ name: "action:done", description: "Real tool" }],
   });
-  assert.match(component.getCurrentItems()[0]!.description!, /unavailable.*preserved/);
+  assert.match(component.getCurrentItems()[0]!.description!, /不可用.*已保留/);
   for (const char of "no match") component.handleInput(char);
   activate(component, "action:done");
   assert.deepEqual(done, [["unavailable", "action:done"]]);
@@ -121,8 +121,8 @@ test("notices appear at the top exactly when the current policy ignores the list
       const { component } = create({ field, policy });
       assert.equal(!!toolPolicyNotice(field, policy), expected);
       const lines = component.render(100).map(stripTerminalSequences);
-      if (expected) assert.match(lines[1]!, /list is not used until Tool Filtering/);
-      else assert.doesNotMatch(lines.join("\n"), /not used until/);
+      if (expected) assert.match(lines[1]!, /只有将工具策略/);
+      else assert.doesNotMatch(lines.join("\n"), /只有将工具策略/);
       assert.ok(lines.every((line) => visibleWidth(line) <= 100));
     }
   }
@@ -130,7 +130,7 @@ test("notices appear at the top exactly when the current policy ignores the list
 
 test("empty/no-match and hostile text render safely within resized bounds", () => {
   const empty = create({ tools: [] });
-  assert.match(empty.component.render(100).join("\n"), /No tools available/);
+  assert.match(empty.component.render(100).join("\n"), /当前会话没有可用工具/);
   const { component, done } = create({
     tools: [
       {
@@ -150,7 +150,7 @@ test("empty/no-match and hostile text render safely within resized bounds", () =
   component.handleInput("\x13");
   assert.deepEqual(done, [["\x1b]0;owned\x07danger"]]);
   for (const char of "nonexistent") component.handleInput(char);
-  assert.match(component.render(100).join("\n"), /No unselected matching tools/);
+  assert.match(component.render(100).join("\n"), /没有未选中的匹配工具/);
 });
 
 test("editor obtains all tools freshly, including inactive session tools, and guards RPC", async () => {
@@ -177,7 +177,7 @@ test("editor obtains all tools freshly, including inactive session tools, and gu
             result = value;
           },
         );
-        assert.match(component.render(100)[1], /not used/);
+        assert.match(component.render(100)[1], /只有将工具策略/);
         activate(component, `tool:inactive_${fetched}`);
         component.handleInput("\x13");
         done.push(result);
@@ -197,7 +197,7 @@ test("editor obtains all tools freshly, including inactive session tools, and gu
   } as unknown as ExtensionCommandContext;
   assert.equal(await editToolSelection(rpc, "allow", [], options), TOOL_EDITOR_CANCEL);
   assert.equal(fetched, 2);
-  assert.match(notices[0]!, /draft unchanged/);
+  assert.match(notices[0]!, /草稿未改动/);
 });
 
 test("mcp tools group under a collapsed aggregate row with expand/collapse and toggle-all", () => {

@@ -54,7 +54,7 @@ test("optional icons round-trip BMP and supplementary glyphs, never glyph names 
   const { icon: _icon, ...legacy } = definition;
   assert.deepEqual(parseAgentType(serializeAgentType(legacy)), legacy);
   for (const invalid of ["", "nf-fa-code", "U+F121", "x", " ", icon + icon, "\x1b[31m", "\n", true, 42, null]) {
-    assert.throws(() => serializeAgentType({ ...definition, icon: invalid } as AgentType), /icon must be/);
+    assert.throws(() => serializeAgentType({ ...definition, icon: invalid } as AgentType), /icon 必须是/);
   }
 });
 

@@ -104,7 +104,7 @@ function lstatIfPresent(path: string): ReturnType<typeof lstatSync> | undefined 
 
 function assertNotSymlinkPath(path: string): ReturnType<typeof lstatSync> | undefined {
   const stat = lstatIfPresent(path);
-  if (stat?.isSymbolicLink()) throw new Error(`Unsafe symlink path: ${path}`);
+  if (stat?.isSymbolicLink()) throw new Error(`不安全的符号链接路径： ${path}`);
   return stat;
 }
 
@@ -118,54 +118,54 @@ function validatePreservedDestination(
     dirname(resolved) !== directory ||
     !extensions.some((extension) => resolved.endsWith(extension))
   )
-    throw new Error(`Unsafe agent destination: ${resolved}`);
+    throw new Error(`不安全的代理保存位置： ${resolved}`);
   const stat = lstatIfPresent(resolved);
-  if (!stat?.isFile()) throw new Error(`Unsafe agent destination: ${resolved}`);
+  if (!stat?.isFile()) throw new Error(`不安全的代理保存位置： ${resolved}`);
   return resolved;
 }
 
 function frontmatter(content: string): { yaml: string; body: string } {
   const match = /^(?:\uFEFF)?---\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m.exec(content);
   if (!match || match.index !== 0)
-    throw new Error("Expected YAML frontmatter enclosed by --- lines");
+    throw new Error("YAML 元数据必须用 --- 行包围");
   return { yaml: match[1], body: content.slice(match[0].length) };
 }
 
 function record(value: unknown, label: string): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value))
-    throw new Error(`${label} must be a mapping`);
+    throw new Error(`${label} 必须是键值映射`);
   return value as Record<string, unknown>;
 }
 
 /** Advisory display names only. Empty means no suggestions; never a model pin. */
 function modelSuggestionNames(value: unknown): string[] {
   if (!Array.isArray(value))
-    throw new Error("modelSuggestions must be an array of nonempty display names");
+    throw new Error("modelSuggestions 必须是由非空显示名称组成的数组");
   const suggestions = value.map((entry, index) => {
     if (typeof entry !== "string")
-      throw new Error(`modelSuggestions[${index}] must be a nonempty display name`);
+      throw new Error(`modelSuggestions[${index}] 必须是非空的显示名称`);
     const name = entry.trim();
-    if (!name) throw new Error(`modelSuggestions[${index}] must be a nonempty display name`);
+    if (!name) throw new Error(`modelSuggestions[${index}] 必须是非空的显示名称`);
     return name;
   });
   if (new Set(suggestions).size !== suggestions.length)
-    throw new Error("modelSuggestions contains duplicate display names");
+    throw new Error("modelSuggestions 包含重复的显示名称");
   return [...suggestions];
 }
 
 function toolNames(value: unknown, label: string): string[] {
   if (!Array.isArray(value) || value.some((name) => typeof name !== "string" || !TOOL.test(name))) {
-    throw new Error(`${label} must be an array of exact tool names (no wildcards or patterns)`);
+    throw new Error(`${label} 必须是完整工具名数组（不支持通配符或模式）`);
   }
   if (new Set(value).size !== value.length)
-    throw new Error(`${label} contains duplicate tool names`);
+    throw new Error(`${label} 包含重复的工具名`);
   return [...value];
 }
 
 function toolPolicy(value: unknown): NonNullable<AgentType["tools"]> {
   const mapping = record(value, "tools");
   for (const key of Object.keys(mapping))
-    if (key !== "allow" && key !== "block") throw new Error(`Unknown tools field: ${key}`);
+    if (key !== "allow" && key !== "block") throw new Error(`未知的 tools 字段： ${key}`);
   const result: NonNullable<AgentType["tools"]> = {};
   if (Object.hasOwn(mapping, "allow")) result.allow = toolNames(mapping.allow, "tools.allow");
   if (Object.hasOwn(mapping, "block")) result.block = toolNames(mapping.block, "tools.block");
@@ -176,7 +176,7 @@ function overrideToolPolicy(value: unknown): NonNullable<AgentSettingsOverride["
   const mapping = record(value, "tools");
   const result: NonNullable<AgentSettingsOverride["tools"]> = {};
   for (const key of Object.keys(mapping)) {
-    if (key !== "allow" && key !== "block") throw new Error(`Unknown tools field: ${key}`);
+    if (key !== "allow" && key !== "block") throw new Error(`未知的 tools 字段： ${key}`);
     result[key] = mapping[key] === null ? null : toolNames(mapping[key], `tools.${key}`);
   }
   return result;
@@ -187,15 +187,15 @@ export function parseAgentType(content: string, filePath?: string): AgentType {
     const { yaml, body } = frontmatter(content);
     const doc = parseDocument(yaml, { uniqueKeys: true });
     if (doc.errors.length) throw new Error(doc.errors.map((error) => error.message).join("; "));
-    const data = record(doc.toJS({ maxAliasCount: 0 }), "Frontmatter");
+    const data = record(doc.toJS({ maxAliasCount: 0 }), "元数据");
     for (const key of Object.keys(data))
-      if (!FIELDS.has(key)) throw new Error(`Unknown frontmatter field: ${key}`);
+      if (!FIELDS.has(key)) throw new Error(`未知的元数据字段： ${key}`);
     if (typeof data.name !== "string" || !NAME.test(data.name))
       throw new Error(
-        "name must be a safe identifier using letters, numbers, underscores or hyphens",
+        "name 只能包含字母、数字、下划线或连字符",
       );
     if (typeof data.description !== "string" || !data.description.trim())
-      throw new Error("description must be a nonempty string");
+      throw new Error("description 必须是非空字符串");
     const result: AgentType = {
       name: data.name,
       description: data.description,
@@ -210,18 +210,18 @@ export function parseAgentType(content: string, filePath?: string): AgentType {
       result.modelSuggestions = modelSuggestionNames(data.modelSuggestions);
     if (Object.hasOwn(data, "thinkingLevel")) {
       if (!THINKING_LEVELS.includes(data.thinkingLevel as AgentType["thinkingLevel"] & string))
-        throw new Error(`thinkingLevel must be one of: ${THINKING_LEVELS.join(", ")}`);
+        throw new Error(`thinkingLevel 必须是以下值之一： ${THINKING_LEVELS.join(", ")}`);
       result.thinkingLevel = data.thinkingLevel as AgentType["thinkingLevel"];
     }
     if (Object.hasOwn(data, "color")) {
       if (!AGENT_COLORS.includes(data.color as (typeof AGENT_COLORS)[number]))
-        throw new Error(`color must be a Pi foreground token: ${AGENT_COLORS.join(", ")}`);
+        throw new Error(`color 必须是 Pi 前景色标识： ${AGENT_COLORS.join(", ")}`);
       result.color = data.color as string;
     }
     if (Object.hasOwn(data, "icon")) {
       if (typeof data.icon !== "string" || !/^\p{Co}$/u.test(data.icon))
         throw new Error(
-          "icon must be a single literal Nerd Font glyph (Unicode private-use character)",
+          "icon 必须是单个 Nerd Font 字符（Unicode 私用区字符）",
         );
       result.icon = data.icon;
     }
@@ -230,13 +230,13 @@ export function parseAgentType(content: string, filePath?: string): AgentType {
     return result;
   } catch (error) {
     throw new Error(
-      `${filePath ?? "Agent definition"}: ${error instanceof Error ? error.message : String(error)}`,
+      `${filePath ?? "代理定义"}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }
 
 export function serializeAgentType(type: AgentType): string {
-  if (typeof type.systemPrompt !== "string") throw new Error("systemPrompt must be a string");
+  if (typeof type.systemPrompt !== "string") throw new Error("systemPrompt 必须是字符串");
   const data: Record<string, unknown> = {
     name: type.name,
     description: type.description,
@@ -300,40 +300,40 @@ export function parseAgentSettings(
   filePath?: string,
   expectedName?: string,
 ): AgentSettingsOverride {
-  const label = filePath ?? "Agent settings override";
+  const label = filePath ?? "代理设置覆盖";
   try {
     if (/^\uFEFF?---[ \t]*\r?\n/m.test(content) || content.includes("\n---"))
-      throw new Error("Settings overrides are plain YAML with no frontmatter and no Markdown body");
+      throw new Error("设置覆盖必须是纯 YAML，不能包含元数据分隔行或 Markdown 正文");
     const doc = parseDocument(content, { uniqueKeys: true });
     if (doc.errors.length) throw new Error(doc.errors.map((error) => error.message).join("; "));
-    const data = record(doc.toJS({ maxAliasCount: 0 }) ?? {}, "Settings override");
+    const data = record(doc.toJS({ maxAliasCount: 0 }) ?? {}, "设置覆盖");
     for (const key of Object.keys(data)) {
       if (key === "systemPrompt" || key === "prompt" || key === "body")
         throw new Error(
-          `Settings overrides carry no prompt body; "${key}" belongs in a <name>.md fork`,
+          `设置覆盖不能包含提示正文；"${key}" 应写入 <name>.md 完整副本`,
         );
-      if (!FIELDS.has(key)) throw new Error(`Unknown settings field: ${key}`);
+      if (!FIELDS.has(key)) throw new Error(`未知的设置字段： ${key}`);
     }
     const result: AgentSettingsOverride = {};
     if (Object.hasOwn(data, "name")) {
       if (typeof data.name !== "string" || !NAME.test(data.name))
         throw new Error(
-          "name must be a safe identifier using letters, numbers, underscores or hyphens",
+          "name 只能包含字母、数字、下划线或连字符",
         );
       if (expectedName !== undefined && data.name !== expectedName)
         throw new Error(
-          `name ${JSON.stringify(data.name)} does not match override file ${JSON.stringify(expectedName)}`,
+          `name ${JSON.stringify(data.name)} 与覆盖文件名 ${JSON.stringify(expectedName)} 不一致`,
         );
       result.name = data.name;
     }
     if (Object.hasOwn(data, "description")) {
       if (typeof data.description !== "string" || !data.description.trim())
-        throw new Error("description must be a nonempty string");
+        throw new Error("description 必须是非空字符串");
       result.description = data.description;
     }
     const hasModels = Object.hasOwn(data, "models");
     const hasModel = Object.hasOwn(data, "model");
-    if (hasModels && hasModel) throw new Error("Specify either models or model, not both");
+    if (hasModels && hasModel) throw new Error("models 和 model 只能设置其中一个");
     if (hasModels)
       result.models = nullableField(data.models, (value) =>
         getModelPreferences({ models: value }),
@@ -349,20 +349,20 @@ export function parseAgentSettings(
     if (Object.hasOwn(data, "thinkingLevel"))
       result.thinkingLevel = nullableField(data.thinkingLevel, (value) => {
         if (!THINKING_LEVELS.includes(value as AgentType["thinkingLevel"] & string))
-          throw new Error(`thinkingLevel must be one of: ${THINKING_LEVELS.join(", ")}`);
+          throw new Error(`thinkingLevel 必须是以下值之一： ${THINKING_LEVELS.join(", ")}`);
         return value as AgentType["thinkingLevel"];
       });
     if (Object.hasOwn(data, "color"))
       result.color = nullableField(data.color, (value) => {
         if (!AGENT_COLORS.includes(value as (typeof AGENT_COLORS)[number]))
-          throw new Error(`color must be a Pi foreground token: ${AGENT_COLORS.join(", ")}`);
+          throw new Error(`color 必须是 Pi 前景色标识： ${AGENT_COLORS.join(", ")}`);
         return value as string;
       });
     if (Object.hasOwn(data, "icon"))
       result.icon = nullableField(data.icon, (value) => {
         if (typeof value !== "string" || !/^\p{Co}$/u.test(value))
           throw new Error(
-            "icon must be a single literal Nerd Font glyph (Unicode private-use character)",
+            "icon 必须是单个 Nerd Font 字符（Unicode 私用区字符）",
           );
         return value;
       });
@@ -527,7 +527,7 @@ export function selectTools(
       : policy;
   const validated = relevantPolicy === undefined ? {} : toolPolicy(relevantPolicy);
   for (const name of [...(validated.allow ?? []), ...(validated.block ?? [])]) {
-    if (!names.has(name)) throw new Error(`Unavailable tool name: ${name}`);
+    if (!names.has(name)) throw new Error(`不可用的工具名： ${name}`);
   }
   const allow = mode === "all-except-blocked" ? names : new Set(validated.allow ?? []);
   const block = new Set(validated.block ?? []);
@@ -585,7 +585,7 @@ export class ConfigStore {
         const stat = assertNotSymlinkPath(directory);
         if (!stat) continue;
         if (!stat.isDirectory())
-          throw new Error(`Agent directory must be a directory: ${directory}`);
+          throw new Error(`代理目录必须是文件夹： ${directory}`);
         files = readdirSync(directory)
           .filter((file) => file.endsWith(".md") || isAgentOverrideFile(file))
           .sort();
@@ -613,19 +613,19 @@ export class ConfigStore {
       if (isAgentOverrideFile(file)) {
         blocked.add(overrideBaseName(file)!);
         this.diagnostics.push(
-          `${filePath}: Settings overrides (<name>.yml) are not allowed in the bundled layer`,
+          `${filePath}: 内置层不允许设置覆盖（<name>.yml）`,
         );
         continue;
       }
       let content = "";
       try {
         if (!lstatSync(filePath).isFile())
-          throw new Error("Agent definition must be a regular file, not a symlink");
+          throw new Error("代理定义必须是普通文件，不能是符号链接");
         content = readFileSync(filePath, "utf8");
         const type = parseAgentType(content, filePath);
         if (seenNames.has(type.name)) {
           blocked.add(type.name);
-          this.diagnostics.push(`${filePath}: Duplicate agent name in bundled layer: ${type.name}`);
+          this.diagnostics.push(`${filePath}: 内置层存在重复的代理名称： ${type.name}`);
           continue;
         }
         seenNames.add(type.name);
@@ -677,27 +677,27 @@ export class ConfigStore {
       if (overrideName !== undefined) {
         if (!NAME.test(overrideName)) {
           declareBlocked(overrideName);
-          this.diagnostics.push(`${filePath}: Invalid agent name in override filename`);
+          this.diagnostics.push(`${filePath}: 覆盖文件名中的代理名称无效`);
           continue;
         }
         let content = "";
         try {
           if (!lstatSync(filePath).isFile())
-            throw new Error("Agent settings override must be a regular file, not a symlink");
+            throw new Error("代理设置覆盖必须是普通文件，不能是符号链接");
           content = readFileSync(filePath, "utf8");
           const override = parseAgentSettings(content, filePath, overrideName);
           const key = override.name ?? overrideName;
           if (forkNames.has(key)) {
             declareBlocked(key);
             this.diagnostics.push(
-              `${filePath}: Use either ${key}.md (full fork) or ${key}.yml (settings override), not both`,
+              `${filePath}: ${key}.md（完整副本）和 ${key}.yml（设置覆盖）只能保留一个`,
             );
             continue;
           }
           if (overrides.has(key)) {
             declareBlocked(key);
             this.diagnostics.push(
-              `${filePath}: Duplicate agent override in ${scope} layer: ${key}`,
+              `${filePath}: ${scope} 层存在重复的代理设置覆盖： ${key}`,
             );
             continue;
           }
@@ -726,20 +726,20 @@ export class ConfigStore {
       let content = "";
       try {
         if (!lstatSync(filePath).isFile())
-          throw new Error("Agent definition must be a regular file, not a symlink");
+          throw new Error("代理定义必须是普通文件，不能是符号链接");
         content = readFileSync(filePath, "utf8");
         const type = parseAgentType(content, filePath);
         if (overrides.has(type.name)) {
           declareBlocked(type.name);
           this.diagnostics.push(
-            `${filePath}: Use either ${type.name}.md (full fork) or ${type.name}.yml (settings override), not both`,
+            `${filePath}: ${type.name}.md（完整副本）和 ${type.name}.yml（设置覆盖）只能保留一个`,
           );
           continue;
         }
         if (forkNames.has(type.name)) {
           declareBlocked(type.name);
           this.diagnostics.push(
-            `${filePath}: Duplicate agent name in ${scope} layer: ${type.name}`,
+            `${filePath}: ${scope} 层存在重复的代理名称： ${type.name}`,
           );
           continue;
         }
@@ -769,7 +769,7 @@ export class ConfigStore {
       declareBlocked(name);
       this.diagnostics.push(
         `${join(directory, forks.get(name)!.file)} and ${join(directory, overrides.get(name)!.file)}: ` +
-          `Use either ${name}.md (full fork) or ${name}.yml (settings override), not both`,
+          `${name}.md（完整副本）和 ${name}.yml（设置覆盖）只能保留一个`,
       );
     }
     for (const [name, { type, file }] of forks) {
@@ -794,8 +794,8 @@ export class ConfigStore {
       if (!base) {
         declareBlocked(name);
         this.diagnostics.push(
-          `${filePath}: Settings override has no base agent named ${JSON.stringify(name)}; ` +
-            `create ${name}.md first or remove the override`,
+          `${filePath}: 设置覆盖找不到名为 ${JSON.stringify(name)} 的基础代理；` +
+            `请先创建 ${name}.md 或移除此覆盖`,
         );
         continue;
       }
@@ -829,7 +829,7 @@ export class ConfigStore {
 
   get(name: string): AgentType {
     const type = this.types.get(name);
-    if (!type) throw new Error(`Unknown or invalid agent type: ${name}`);
+    if (!type) throw new Error(`未知或无效的代理类型： ${name}`);
     return structuredClone(type);
   }
 
@@ -838,9 +838,9 @@ export class ConfigStore {
   }
 
   private preferredScopeDirectory(scope: AgentScope): string {
-    if (scope !== "user" && scope !== "project") throw new Error("Invalid agent scope");
+    if (scope !== "user" && scope !== "project") throw new Error("代理保存范围无效");
     if (scope === "project" && !this.options.includeProject)
-      throw new Error("Project agents are not enabled/trusted");
+      throw new Error("项目代理未启用或项目未受信任");
     return scope === "user"
       ? resolve(this.options.agentDir, SUBAGENT_MANAGER_DIR, AGENTS_DIR)
       : resolve(this.options.cwd, ".pi", "agent", SUBAGENT_MANAGER_DIR, AGENTS_DIR);
@@ -920,7 +920,7 @@ export class ConfigStore {
     original?: SaveOrigin,
     kind: AgentCustomizationKind = "fork",
   ): string {
-    if (!NAME.test(name)) throw new Error("Unsafe agent name");
+    if (!NAME.test(name)) throw new Error("代理名称不安全");
     const directory = this.preferredScopeDirectory(scope);
     if (
       this.canPreserveDestination(name, scope, original, kind) &&
@@ -953,7 +953,7 @@ export class ConfigStore {
     for (const path of [...this.destinationBasePaths(scope, directory), filePath]) {
       const stat = assertNotSymlinkPath(path);
       if (path === filePath && stat && !stat.isFile())
-        throw new Error(`Unsafe agent destination: ${filePath}`);
+        throw new Error(`不安全的代理保存位置： ${filePath}`);
     }
   }
 
@@ -976,11 +976,11 @@ export class ConfigStore {
    * copying inherited settings into another scope or from a stale draft).
    */
   saveOverride(name: string, draft: AgentType, scope: AgentScope, original?: AgentType): AgentType {
-    if (!NAME.test(name)) throw new Error("Unsafe agent name");
+    if (!NAME.test(name)) throw new Error("代理名称不安全");
     if (draft.name !== name)
-      throw new Error("Settings overrides cannot rename the agent; fork it instead");
+      throw new Error("设置覆盖不能重命名代理；请先创建完整副本");
     const base = this.getScopeBase(name, scope);
-    if (!base) throw new Error(`Settings override has no base agent named ${JSON.stringify(name)}`);
+    if (!base) throw new Error(`设置覆盖找不到名为 ${JSON.stringify(name)} 的基础代理`);
     const before = original ?? this.get(name);
     const existing = this.scopeOverrides.get(scope)?.get(name) ?? {};
     const override =
@@ -1001,16 +1001,16 @@ export class ConfigStore {
     const current = this.types.get(name);
     const customization = current?.customization;
     if (!customization || customization.scope !== scope)
-      throw new Error(`No ${scope} customization found for ${JSON.stringify(name)}`);
+      throw new Error(`${JSON.stringify(name)} 在 ${scope} 范围没有定制文件`);
     const resolved = resolve(customization.filePath);
     if (
       dirname(resolved) !== this.preferredScopeDirectory(scope) ||
       (!resolved.endsWith(".md") &&
         !AGENT_OVERRIDE_EXTENSIONS.some((extension) => resolved.endsWith(extension)))
     )
-      throw new Error(`Unsafe agent destination: ${resolved}`);
+      throw new Error(`不安全的代理保存位置： ${resolved}`);
     const stat = lstatIfPresent(resolved);
-    if (!stat?.isFile()) throw new Error(`Unsafe agent destination: ${resolved}`);
+    if (!stat?.isFile()) throw new Error(`不安全的代理保存位置： ${resolved}`);
     unlinkSync(resolved);
     this.reload();
   }

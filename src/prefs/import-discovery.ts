@@ -78,7 +78,7 @@ export function discoverImportCandidates(options: DiscoverImportOptions): {
   try {
     collectCandidates(options, candidates, diagnostics);
   } catch (error) {
-    diagnostics.push(`Import discovery failed: ${detail(error)}`);
+    diagnostics.push(`代理导入扫描失败：${detail(error)}`);
   }
   candidates.sort(
     (left, right) => compare(left.name, right.name) || compare(left.path, right.path),
@@ -206,7 +206,7 @@ function walk(
       const stat = lstatSync(directory);
       if (stat.isSymbolicLink()) return;
       if (!stat.isDirectory()) {
-        diagnostics.push(`${directory}: Agent directory must be a directory`);
+        diagnostics.push(`${directory}: 代理目录必须是文件夹`);
         return;
       }
       entries = readdirSync(directory, { withFileTypes: true });
@@ -317,7 +317,7 @@ function readDisplayFields(content: string): DisplayFields {
   const data = doc.toJS({ maxAliasCount: 0 });
   if (data === null || data === undefined) return {};
   if (typeof data !== "object" || Array.isArray(data)) {
-    throw new Error("Frontmatter must be a mapping");
+    throw new Error("元数据必须是键值映射");
   }
   const record = data as Record<string, unknown>;
   return {
@@ -381,7 +381,7 @@ function realDirectory(
       return false;
     }
     if (!stat.stat.isDirectory()) {
-      diagnostics.push(`${path}: Agent directory must be a directory`);
+      diagnostics.push(`${path}: 代理目录必须是文件夹`);
       return false;
     }
     return true;
@@ -413,7 +413,7 @@ function extraDirectories(
       continue;
     }
     if (!stat.stat.isDirectory()) {
-      diagnostics.push(`${target}: Agent directory must be a directory`);
+      diagnostics.push(`${target}: 代理目录必须是文件夹`);
       continue;
     }
     directories.push(target);
@@ -444,7 +444,7 @@ function expandScanDirs(
     const wildcardAt = parts.findIndex((part) => part.includes("*"));
     if (starCount !== 1 || wildcardAt < 0 || parts[wildcardAt] !== "*") {
       diagnostics.push(
-        `${settingsPath}: Invalid agentScanDirs pattern '${pattern}': expected one '*' path segment`,
+        `${settingsPath}: agentScanDirs 模式「${pattern}」无效：只能包含一个单独的「*」路径段`,
       );
       continue;
     }
@@ -487,7 +487,7 @@ function acceptDirectory(target: string, base: string, diagnostics: string[]): s
     return undefined;
   }
   if (!stat.stat.isDirectory()) {
-    diagnostics.push(`${resolved}: Agent directory must be a directory`);
+    diagnostics.push(`${resolved}: 代理目录必须是文件夹`);
     return undefined;
   }
   return resolved;
@@ -505,7 +505,7 @@ function readScanSettings(
     return empty;
   }
   if (!stat.stat.isFile()) {
-    diagnostics.push(`${filePath}: Settings must be a regular file`);
+    diagnostics.push(`${filePath}: 设置必须是普通文件`);
     return empty;
   }
   let parsed: unknown;
@@ -516,13 +516,13 @@ function readScanSettings(
     return empty;
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    diagnostics.push(`${filePath}: Settings must be a JSON object`);
+    diagnostics.push(`${filePath}: 设置必须是 JSON 对象`);
     return empty;
   }
   const subagents = (parsed as Record<string, unknown>).subagents;
   if (subagents === undefined) return empty;
   if (subagents === null || typeof subagents !== "object" || Array.isArray(subagents)) {
-    diagnostics.push(`${filePath}: subagents must be a JSON object`);
+    diagnostics.push(`${filePath}: subagents 必须是 JSON 对象`);
     return empty;
   }
   const record = subagents as Record<string, unknown>;
@@ -541,7 +541,7 @@ function stringList(
   if (!Object.hasOwn(record, key)) return [];
   const value = record[key];
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || !item.trim())) {
-    diagnostics.push(`${filePath}: subagents.${key} must be an array of non-empty strings`);
+    diagnostics.push(`${filePath}: subagents.${key} 必须是非空字符串数组`);
     return [];
   }
   return value.map((item: string) => item.trim());
@@ -558,7 +558,7 @@ function existingFiles(paths: string[], diagnostics: string[]): string[] {
       continue;
     }
     if (!stat.stat.isFile()) {
-      diagnostics.push(`${resolved}: Settings must be a regular file`);
+      diagnostics.push(`${resolved}: 设置必须是普通文件`);
       continue;
     }
     files.push(resolved);

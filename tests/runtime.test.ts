@@ -922,7 +922,7 @@ test("isolated real SDK driver without credentials", async (t) => {
           assert.throws(
             () => factory.resolveAgentSettings({ ...plain, models: ["missing/model"] }, "/root"),
             (error: unknown) => {
-              assert.match(String(error), /available models/i);
+              assert.match(String(error), /可用模型/);
               assert.doesNotMatch(String(error), /\/scoped-models/);
               return true;
             },
@@ -948,7 +948,7 @@ test("isolated real SDK driver without credentials", async (t) => {
           );
           assert.throws(
             () => factory.resolveAgentSettings({ ...plain, model: "missing/model" }, "/root"),
-            /none are available/,
+            /均不可用/,
           );
           registerProvider("runtime-plain", ["non-reasoning"], false);
           await runtime.setRuntimeApiKey("runtime-plain", "runtime-test-key");
@@ -2263,7 +2263,7 @@ test("isolated real SDK driver without credentials", async (t) => {
             );
             await assert.rejects(
               create(modelOptions(`/root/${mode}-unavailable`, ["runtime-no-auth/missing-key"])),
-              /none are available/,
+              /均不可用/,
             );
           }
         } finally {
@@ -2393,7 +2393,7 @@ test("isolated real SDK driver without credentials", async (t) => {
           await assert.rejects(
             create(modelOptions("/root/disabled-missing", ["runtime-test/missing"])),
             (error: unknown) => {
-              assert.match(String(error), /available models/i);
+              assert.match(String(error), /可用模型/);
               assert.doesNotMatch(String(error), /\/scoped-models/);
               return true;
             },
@@ -2489,7 +2489,7 @@ test("isolated real SDK driver without credentials", async (t) => {
       );
       await assert.rejects(
         factory(options({ type: { ...options().type, tools: { allow: ["missing"] } } })),
-        /Unavailable tool/,
+        /不可用的工具/,
       );
       ctx.model = { ...ctx.model!, api: "pi-virtual", id: "virtual" };
       const find = registry.find.bind(registry);

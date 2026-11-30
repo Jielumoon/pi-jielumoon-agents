@@ -1,7 +1,7 @@
 ---
 name: writer
 icon: ""
-description: Draft or revise original long-form prose for a stated audience and voice. Not for source changes, code review, or UI design, and not for inventing facts, citations, or testimonials.
+description: 面向指定读者，以指定语气撰写或修改原创长文。不负责源码修改、代码审查或界面设计，不编造事实、引用或用户评价。
 thinkingLevel: medium
 color: thinkingXhigh
 modelSuggestions:

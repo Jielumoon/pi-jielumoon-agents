@@ -21,11 +21,11 @@ export interface ImportPickerItem {
   detail: string;
 }
 
-const TITLE = "Import agents";
+const TITLE = "导入代理";
 const DETAIL_LINE_CAP = 3;
 // Critical controls first so a truncated footer still shows how to finish.
 const FOOTER =
-  "Space toggle · Enter import (empty skip) · Esc cancel · Ctrl+A all · ↑↓ navigate · PgUp/PgDn · Home/End";
+  "Space 勾选 · Enter 导入（未选则跳过）· Esc 取消 · Ctrl+A 全选 · ↑↓ 移动 · PgUp/PgDn 翻页 · Home/End 首尾";
 
 /**
  * Agent labels and paths are untrusted. dialogText strips known sequences;
@@ -151,7 +151,7 @@ export class ImportPicker {
     const body: string[] = [];
     if (headerCount) body.push(this.countLine(start, shown));
     if (this.items.length === 0) {
-      if (listCount > 0) body.push(this.theme.fg("muted", " No external agents to import"));
+      if (listCount > 0) body.push(this.theme.fg("muted", " 没有可导入的外部代理"));
     } else {
       const rows = this.items.slice(start, start + listCount);
       for (let offset = 0; offset < rows.length; offset++)
@@ -166,7 +166,7 @@ export class ImportPicker {
     const position = this.items.length ? this.cursor + 1 : 0;
     return this.theme.fg(
       "dim",
-      ` ${this.scrollHint(start, shown)}${this.checked.size} selected · ${position}/${this.items.length}`,
+      ` ${this.scrollHint(start, shown)}已选 ${this.checked.size} 项 · ${position}/${this.items.length}`,
     );
   }
 

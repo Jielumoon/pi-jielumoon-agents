@@ -240,6 +240,16 @@ test("absent paths are silent, explicit extra dirs ignore the host env, and disc
   });
 });
 
+test("导入扫描的设置和元数据类型错误显示中文", (t) => {
+  const dirs = fixture(t);
+  writeJson(join(dirs.agentDir, "settings.json"), []);
+  writeMd(join(dirs.agentDir, "agents", "invalid.md"), "---\n[]\n---\n原文不执行\n");
+  const result = discover(dirs, { includeProject: false });
+  assert.deepEqual(result.candidates, []);
+  assert.match(result.diagnostics.join("\n"), /设置必须是 JSON 对象/);
+  assert.match(result.diagnostics.join("\n"), /元数据必须是键值映射/);
+});
+
 test("settings behind symlinked scope directories cannot add scan roots or reach the model", (t) => {
   const dirs = fixture(t);
   const external = join(dirs.root, "external");

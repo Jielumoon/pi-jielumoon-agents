@@ -655,7 +655,7 @@ for (const Renderer of [TuiMainScreen, TuiAltScreen]) {
     await input("\r");
     await selectRow("maxLevels");
     await replaceField("33");
-    assert.ok(notifications.some((message) => message.includes("at most 32")));
+    assert.ok(notifications.some((message) => message.includes("1～32")));
     await replaceField("5");
     // The model chooser also reuses the overlay and preserves its bounds.
     await selectRow("modelSelection");

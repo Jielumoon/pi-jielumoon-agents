@@ -37,7 +37,7 @@ const OFFER_MARKER = ".import-offered";
 function statIfPresent(path: string) {
   try {
     const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) throw new Error(`Unsafe import-state symlink: ${path}`);
+    if (stat.isSymbolicLink()) throw new Error(`不安全的导入状态符号链接：${path}`);
     return stat;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -55,7 +55,7 @@ function stateDirectory(agentDir: string, create: boolean): string | undefined {
       stat = statIfPresent(path);
     }
     if (!stat) return undefined;
-    if (!stat.isDirectory()) throw new Error(`Import-state directory is not a directory: ${path}`);
+    if (!stat.isDirectory()) throw new Error(`导入状态目录不是文件夹：${path}`);
   }
   return directory;
 }
@@ -64,7 +64,7 @@ export function importWasOffered(agentDir: string): boolean {
   const directory = stateDirectory(agentDir, false);
   if (!directory) return false;
   const stat = statIfPresent(join(directory, OFFER_MARKER));
-  if (stat && !stat.isFile()) throw new Error("Import-state marker must be a regular file");
+  if (stat && !stat.isFile()) throw new Error("导入状态标记必须是普通文件");
   return !!stat;
 }
 
@@ -73,7 +73,7 @@ export function markImportOffered(agentDir: string): void {
   const file = join(directory, OFFER_MARKER);
   const stat = statIfPresent(file);
   if (stat) {
-    if (!stat.isFile()) throw new Error("Import-state marker must be a regular file");
+    if (!stat.isFile()) throw new Error("导入状态标记必须是普通文件");
     return;
   }
   const fd = openSync(
@@ -149,7 +149,7 @@ export async function offerAgentImport(
   if (!ctx.hasUI || ctx.mode !== "tui") {
     if (!firstRun)
       ctx.ui.notify(
-        "Agent import requires TUI mode. Run /agents import in an interactive session.",
+        "导入代理需要交互式终端界面。请在交互式会话中执行 /agents import。",
         "warning",
       );
     return false;
@@ -170,7 +170,7 @@ export async function offerAgentImport(
         markImportOffered(options.agentDir);
       } catch (error) {
         ctx.ui.notify(
-          dialogText(`Could not save import onboarding state: ${String(error)}`),
+          dialogText(`无法保存导入引导状态：${String(error)}`),
           "warning",
         );
       }
@@ -180,7 +180,7 @@ export async function offerAgentImport(
       if (!found.diagnostics.length) remember();
       if (!firstRun)
         ctx.ui.notify(
-          "No external agent definitions found. Package-provided defaults are not scanned.",
+          "未找到外部代理定义。扩展包提供的默认定义不在扫描范围内。",
           "info",
         );
       return false;
@@ -188,8 +188,8 @@ export async function offerAgentImport(
     if (
       firstRun &&
       !(await ctx.ui.confirm(
-        "Import existing agents?",
-        `Found ${found.candidates.length} external agent definitions. Choose individual agents in a checkbox picker, then the current session model will migrate only your selection. Originals stay unchanged. You can also use /agents import later.`,
+        "导入已有代理？",
+        `找到 ${found.candidates.length} 个外部代理定义。请勾选要导入的代理，当前会话模型将只迁移所选内容，原文件保持不变。也可稍后执行 /agents import。`,
       ))
     ) {
       remember();
@@ -199,7 +199,7 @@ export async function offerAgentImport(
       ctx,
       found.candidates.map((candidate) => ({
         id: candidate.id,
-        label: `${candidate.name} (${candidate.scope})`,
+        label: `${candidate.name}（${candidate.scope === "user" ? "全局" : "当前项目"}）`,
         detail: `${candidate.path}\n${candidate.description}`,
       })),
     );
@@ -233,13 +233,13 @@ export async function offerAgentImport(
     // sendUserMessage is fire-and-forget. The root before_agent_start hook acknowledges
     // accepted requests; authentication/model failures must leave first-run retryable.
     ctx.ui.notify(
-      `Asked the current session model to import ${candidates.length} selected agent(s).`,
+      `已请求当前会话模型导入选中的 ${candidates.length} 个代理。`,
       "info",
     );
     return true;
   } catch (error) {
     ctx.ui.notify(
-      dialogText(`Agent import failed: ${String(error)}. Retry with /agents import.`),
+      dialogText(`代理导入失败：${String(error)}。可执行 /agents import 重试。`),
       "warning",
     );
     return false;

@@ -57,11 +57,11 @@ test("selectPreferredModel errors name the agent, preferences and available mode
     () => selectPreferredModel(type, eligible("p/available", "o/choice")),
     /researcher[\s\S]*p\/preferred[\s\S]*p\/fallback[\s\S]*p\/available[\s\S]*o\/choice[\s\S]*\/scoped-models/,
   );
-  assert.throws(() => selectPreferredModel(type, []), /\(none\)[\s\S]*\/scoped-models/);
+  assert.throws(() => selectPreferredModel(type, []), /（无）[\s\S]*\/scoped-models/);
   assert.throws(
     () => selectPreferredModel(type, eligible("p/available"), false),
     (error: unknown) => {
-      assert.match(String(error), /Available models: \[p\/available\]/);
+      assert.match(String(error), /可用模型：\[p\/available\]/);
       assert.doesNotMatch(String(error), /scoped/);
       return true;
     },
@@ -146,7 +146,7 @@ test("agent_types keeps unavailable entries without failing the whole listing an
       name: "broken",
       description: "Needs configuration",
       error:
-        "No preferred model is available in /scoped-models; update the scope or this type's models.",
+        "/scoped-models 中没有可用的首选模型；请调整范围或此代理类型的 models。",
     },
     { name: "ready", description: "Can work", model: "p/ready", thinkingLevel: "off" },
   ]);

@@ -1,7 +1,7 @@
 ---
 name: researcher
 icon: ""
-description: Evidence-backed local/remote codebase and internet research; source verification, versioned citations, and decision-ready synthesis
+description: 基于证据研究本地、远程代码库及互联网资料；核验来源，提供带版本信息的引用和可用于决策的结论。
 modelSuggestions:
   - claude-sonnet-5.5
   - gpt-6.1-terra

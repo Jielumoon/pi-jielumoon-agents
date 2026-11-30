@@ -150,6 +150,29 @@ async function run(
   };
 }
 
+test("设置面板显示中文，保存时仍使用原配置键和枚举", async (t) => {
+  for (const width of [32, 80, 120]) {
+    const result = await run(t, [
+      "subagentMode", "orchestration",
+      "toolFiltering", "allowed",
+      "modelSelection", "pick-first-available",
+      "save",
+    ], { width });
+    assert.equal(result.menus[0]!.title, "子代理设置");
+    assert.equal(result.menus[0]!.rows.find((row) => row.id === "save")!.label, "保存并应用");
+    assert.equal(result.value(0, "subagentMode"), "按需委派");
+    assert.ok(result.renders.some((lines) => lines.join("\n").includes("子代理设置")));
+    assert.ok(result.renders.every((lines) => lines.every((line) => visibleWidth(line) <= width)));
+    assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), {
+      subagentMode: "orchestration",
+      toolFiltering: "allowed",
+      modelSelection: "pick-first-available",
+    });
+    assert.equal(result.applied, 1);
+    assert.match(result.notifications.at(-1)!, /已保存.*并重新加载设置/);
+  }
+});
+
 test("Loader style previews all families and states together, and saves every selection", async (t) => {
   for (const loaderStyle of LOADER_STYLES) {
     const result = await run(t, ["loaderStyle", loaderStyle, "save"], {
@@ -158,15 +181,15 @@ test("Loader style previews all families and states together, and saves every se
     const chooser = result.menus[1]!;
     assert.equal(
       result.menus[0]!.rows.find((row) => row.id === "loaderStyle")!.label,
-      "Loader style",
+      "加载动画",
     );
-    assert.equal(result.value(0, "loaderStyle"), "Circle");
-    assert.equal(chooser.title, "Loader style");
+    assert.equal(result.value(0, "loaderStyle"), "圆环");
+    assert.equal(chooser.title, "加载动画");
     assert.deepEqual(
       chooser.rows.map((row) => row.id),
       [...LOADER_STYLES],
     );
-    const preview = result.renders.find((lines) => lines[0]?.includes("Loader style"))!;
+    const preview = result.renders.find((lines) => lines[0]?.includes("加载动画"))!;
     assert.ok(preview, "loader picker rendered");
     const text = stripTerminalSequences(preview.join("\n"));
     for (const row of chooser.rows) {
@@ -176,11 +199,11 @@ test("Loader style previews all families and states together, and saves every se
         assert.ok(row.value!.includes(glyph));
         assert.ok(text.includes(glyph), `${row.id} preview ${glyph} visible`);
       }
-      for (const state of ["Starting/running", "Completed", "Paused", "Failed", "Stopped"]) {
+      for (const state of ["启动／运行", "已完成", "已暂停", "失败", "已停止"]) {
         assert.ok(row.help!.includes(state));
       }
     }
-    assert.ok(text.includes("completed, paused, failed, stopped"), "visible preview legend");
+    assert.ok(text.includes("完成、暂停、失败、停止"), "visible preview legend");
     assert.equal(result.loaded.settings.loaderStyle, loaderStyle);
     assert.equal(result.applied, 1);
     assert.equal(result.value(2, "loaderStyle"), AGENT_LOADERS[loaderStyle].label);
@@ -221,19 +244,19 @@ test("lab labels remain in the name column with saved dots between name and valu
   const ids = result.menus[0]!.rows.map((row) => row.id);
   for (const id of ["costDisplay", "loaderStyle"]) {
     assert.ok(ids.indexOf(id) < ids.indexOf("housekeeping"), `${id} precedes lab settings`);
-    assert.doesNotMatch(result.menus[0]!.rows.find((row) => row.id === id)!.label, /^\[lab\]/);
+    assert.doesNotMatch(result.menus[0]!.rows.find((row) => row.id === id)!.label, /^\[实验\]/);
   }
   for (const id of ["nerdFontIcons", "subagentExtensions", "checklistIntegration"]) {
     const row = result.menus[0]!.rows.find((row) => row.id === id)!;
-    assert.match(row.label, /^\[lab\] /);
+    assert.match(row.label, /^\[实验\] /);
     assert.equal(row.renderLabel, undefined, "lab label is not stripped by a formatter");
   }
   const line = result.renders
     .at(-1)!
     .map(stripTerminalSequences)
-    .find((line) => line.includes("› [lab] Nerd Font icons"))!;
+    .find((line) => line.includes("› [实验] Nerd Font 图标"))!;
   assert.ok(line, "selected lab setting is rendered with its label");
-  assert.match(line, /› \[lab\] Nerd Font icons\s+│ ● ● │ On/);
+  assert.match(line, /› \[实验\] Nerd Font 图标\s+│ ● ● │ 开启/);
   assert.equal(
     savedIndicators(result.menus[1]!, "nerdFontIcons"),
     "<accent>●</accent> <warning>●</warning>",
@@ -244,8 +267,8 @@ test("lab labels remain in the name column with saved dots between name and valu
 test("[lab] Nerd Font setting toggles, persists, and cancels without saving", async (t) => {
   const enabled = await run(t, ["nerdFontIcons", "save"]);
   const field = enabled.menus[0]!.rows.find((row) => row.id === "nerdFontIcons")!;
-  assert.equal(field.label, "[lab] Nerd Font icons");
-  assert.equal(field.value, "Off");
+  assert.equal(field.label, "[实验] Nerd Font 图标");
+  assert.equal(field.value, "关闭");
   assert.equal(enabled.loaded.settings.nerdFontIcons, true);
   assert.equal(enabled.applied, 1);
   const disabled = await run(t, ["nerdFontIcons", "save"], {
@@ -261,23 +284,23 @@ test("invalid numbers are rejected in place and valid edits save once to the use
   const result = await run(t, ["maxLevels", "33", "maxLevels", "0", "maxLevels", "5", "save"]);
   assert.equal(result.applied, 1);
   assert.equal(result.loaded.settings.maxLevels, 5);
-  assert.equal(result.notifications.filter((message) => message.includes("at most 32")).length, 2);
+  assert.equal(result.notifications.filter((message) => message.includes("1～32")).length, 2);
   assert.ok(result.notifications.some((message) => message.includes(result.userFile)));
   assert.equal(existsSync(result.projectFile), false);
 });
 
 test("selecting each subagent mode saves it", async (t) => {
   for (const [mode, label] of [
-    ["off", "Off"],
-    ["opportunistic", "Opportunistic"],
-    ["orchestration", "Orchestration"],
+    ["off", "关闭"],
+    ["opportunistic", "按需委派"],
+    ["orchestration", "编排"],
   ]) {
     const result = await run(t, ["subagentMode", mode, "save"]);
     const field = result.menus[0]!.rows.find((row) => row.id === "subagentMode")!;
-    assert.equal(field.label, "Subagent Mode");
-    assert.equal(field.value, "Opportunistic");
+    assert.equal(field.label, "子代理工作模式");
+    assert.equal(field.value, "按需委派");
     const chooser = result.menus[1]!;
-    assert.equal(chooser.title, "Subagent Mode");
+    assert.equal(chooser.title, "子代理工作模式");
     assert.deepEqual(
       chooser.rows.map((row) => row.id),
       ["off", "opportunistic", "orchestration"],
@@ -296,15 +319,15 @@ test("selecting each subagent mode saves it", async (t) => {
 
 test("mode selection and chooser cancellation remain draft-only", async (t) => {
   const canceled = await run(t, ["subagentMode", "off", "cancel"]);
-  assert.equal(canceled.value(2, "subagentMode"), "Off");
-  assert.match(canceled.menus[2]!.title, /unsaved/);
+  assert.equal(canceled.value(2, "subagentMode"), "关闭");
+  assert.match(canceled.menus[2]!.title, /未保存/);
   assert.equal(canceled.applied, 0);
   assert.equal(existsSync(canceled.userFile), false);
   assert.deepEqual(canceled.loaded.settings, DEFAULT_MANAGER_SETTINGS);
 
   const escaped = await run(t, ["subagentMode", undefined, "save"]);
-  assert.equal(escaped.value(2, "subagentMode"), "Opportunistic");
-  assert.doesNotMatch(escaped.menus[2]!.title, /unsaved/);
+  assert.equal(escaped.value(2, "subagentMode"), "按需委派");
+  assert.doesNotMatch(escaped.menus[2]!.title, /未保存/);
   assert.equal(escaped.loaded.settings.subagentMode, "opportunistic");
 });
 
@@ -313,39 +336,39 @@ for (const width of [32, 80]) {
     const result = await run(t, ["subagentMode", "orchestration", "cancel"], { width });
     assert.ok(
       result.renders.every(
-        (lines) => lines[0]!.includes("Subagent Mode") || lines[0]!.includes("Agents settings"),
+        (lines) => lines[0]!.includes("子代理工作模式") || lines[0]!.includes("子代理设置"),
       ),
     );
     // The shared two-column menu clips labels at narrow widths; the selected
     // mode's full name remains visible in its help and in the settings value.
-    assert.ok(result.renders[1]!.join("\n").includes(width === 32 ? "Orchestra" : "Orchestration"));
-    assert.ok(result.renders[2]!.join("\n").includes("Orchestration"));
+    assert.ok(result.renders[1]!.join("\n").includes("编排"));
+    assert.ok(result.renders[2]!.join("\n").includes("编排"));
   });
 }
 
 test("Model Picking saves all three modes", async (t) => {
   for (const [mode, label] of [
-    ["pick-first-available", "Pick First (available)"],
-    ["pick-first-scoped", "Pick First (scoped)"],
-    ["use-current", "Use Current"],
+    ["pick-first-available", "优先首个可用模型"],
+    ["pick-first-scoped", "优先首个范围内模型"],
+    ["use-current", "使用当前模型"],
   ]) {
     const result = await run(t, ["modelSelection", mode, "save"]);
     const field = result.menus[0]!.rows.find((row) => row.id === "modelSelection")!;
-    assert.equal(field.label, "Model Picking");
-    assert.equal(field.value, "Pick First (scoped)");
+    assert.equal(field.label, "模型选择策略");
+    assert.equal(field.value, "优先首个范围内模型");
     assert.equal(
       result.menus[0]!.rows.some((row) => row.id === "scopedModelFiltering"),
       false,
     );
     const chooser = result.menus[1]!;
-    assert.equal(chooser.title, "Model Picking");
+    assert.equal(chooser.title, "模型选择策略");
     assert.deepEqual(
       chooser.rows.map((row) => row.id),
       ["pick-first-available", "pick-first-scoped", "use-current"],
     );
     assert.deepEqual(
       chooser.rows.map((row) => row.label),
-      ["Pick First (available)", "Pick First (scoped)", "Use Current"],
+      ["优先首个可用模型", "优先首个范围内模型", "使用当前模型"],
     );
     assert.ok(chooser.rows.every((row) => row.value && row.help));
     assert.equal(result.value(2, "modelSelection"), label);
@@ -372,14 +395,14 @@ test("Model Picking and other edits stay draft-only until save; chooser cancella
   assert.equal(canceled.applied, 0);
   assert.equal(existsSync(canceled.userFile), false);
   assert.deepEqual(canceled.loaded.settings, DEFAULT_MANAGER_SETTINGS);
-  assert.equal(canceled.value(0, "modelSelection"), "Pick First (scoped)");
-  assert.equal(canceled.value(2, "modelSelection"), "Pick First (available)");
-  assert.match(canceled.menus[2]?.title ?? "", /unsaved/);
+  assert.equal(canceled.value(0, "modelSelection"), "优先首个范围内模型");
+  assert.equal(canceled.value(2, "modelSelection"), "优先首个可用模型");
+  assert.match(canceled.menus[2]?.title ?? "", /未保存/);
   assert.equal(canceled.value(3, "maxLevels"), "4");
 
   const escaped = await run(t, ["modelSelection", undefined, "save"]);
-  assert.equal(escaped.value(2, "modelSelection"), "Pick First (scoped)");
-  assert.doesNotMatch(escaped.menus[2]!.title, /unsaved/);
+  assert.equal(escaped.value(2, "modelSelection"), "优先首个范围内模型");
+  assert.doesNotMatch(escaped.menus[2]!.title, /未保存/);
   assert.equal(escaped.loaded.settings.modelSelection, "pick-first-scoped");
 });
 
@@ -405,43 +428,43 @@ test("save shows a warning-colored changes value only while the draft is dirty",
     "user",
     "cancel",
   ]);
-  const settingsMenus = result.menus.filter((menu) => menu.title.startsWith("Agents settings"));
+  const settingsMenus = result.menus.filter((menu) => menu.title.startsWith("子代理设置"));
   const save = (index: number) => settingsMenus[index]!.rows.find((row) => row.id === "save")!;
   for (const index of [0, 2, 4]) {
     assert.equal(save(index).value, undefined, "unchanged or reverted drafts clear the indicator");
     assert.equal(save(index).valueColor, undefined);
   }
   for (const index of [1, 3]) {
-    assert.equal(save(index).label, "Save and apply");
-    assert.equal(save(index).value, "(changes)");
+    assert.equal(save(index).label, "保存并应用");
+    assert.equal(save(index).value, "（有更改）");
     assert.equal(save(index).valueColor, "warning");
   }
 });
 
 for (const width of [32, 80]) {
-  test(`Model Picking screen and chooser render bordered frames at width ${width}`, async (t) => {
+  test(`模型选择策略 screen and chooser render bordered frames at width ${width}`, async (t) => {
     const result = await run(t, ["modelSelection", "use-current", "cancel"], { width });
     assert.ok(
       result.renders.every(
-        (lines) => lines[0]!.includes("Model Picking") || lines[0]!.includes("Agents settings"),
+        (lines) => lines[0]!.includes("模型选择策略") || lines[0]!.includes("子代理设置"),
       ),
     );
-    assert.equal(result.value(2, "modelSelection"), "Use Current");
-    assert.ok(result.renders[2]!.join("\n").includes("Use Current"));
+    assert.equal(result.value(2, "modelSelection"), "使用当前模型");
+    assert.ok(result.renders[2]!.join("\n").includes("使用当前模型"));
   });
 }
 
 test("Global to Project confirmation Cancel and Esc preserve files, scope and unsaved draft", async (t) => {
   for (const choice of ["cancel", undefined]) {
     const result = await run(t, ["maxLevels", "5", "scope", choice, "cancel"], { trusted: true });
-    assert.equal(result.value(0, "scope"), "Global");
+    assert.equal(result.value(0, "scope"), "全局");
     assert.equal(result.value(1, "maxLevels"), "5");
-    assert.equal(result.menus[2]!.title, "Enable project settings?");
+    assert.equal(result.menus[2]!.title, "启用项目设置？");
     assert.equal(result.menus[2]!.selectedId, "cancel");
-    assert.match(result.menus[2]!.rows[0]!.help!, /create this project's settings\.json/);
+    assert.match(result.menus[2]!.rows[0]!.help!, /创建当前项目的 settings\.json/);
     assert.equal(result.value(3, "maxLevels"), "5");
-    assert.equal(result.value(3, "scope"), "Global");
-    assert.match(result.menus[3]!.title, /unsaved/);
+    assert.equal(result.value(3, "scope"), "全局");
+    assert.match(result.menus[3]!.title, /未保存/);
     assert.equal(result.applied, 0);
     assert.equal(existsSync(result.userFile), false);
     assert.equal(existsSync(result.projectFile), false);
@@ -453,16 +476,16 @@ test("confirming Project creates an empty layer immediately and preserves edits 
     trusted: true,
     global: { maxThreads: 20 },
   });
-  assert.equal(result.value(3, "scope"), "Current Project");
+  assert.equal(result.value(3, "scope"), "当前项目");
   assert.equal(result.value(3, "maxLevels"), "5");
-  assert.match(result.menus[3]!.title, /unsaved/);
+  assert.match(result.menus[3]!.title, /未保存/);
   assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")), {});
   assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), { maxThreads: 20 });
   assert.equal(result.applied, 0);
   assert.equal(result.loaded.settings.maxLevels, DEFAULT_MANAGER_SETTINGS.maxLevels);
   assert.equal(result.loaded.settings.maxThreads, 20);
   const reopened = await run(t, ["maxLevels", "5", "save"], { trusted: true, root: result.root });
-  assert.equal(reopened.value(0, "scope"), "Current Project");
+  assert.equal(reopened.value(0, "scope"), "当前项目");
   assert.deepEqual(JSON.parse(readFileSync(reopened.projectFile, "utf8")), { maxLevels: 5 });
   assert.deepEqual(JSON.parse(readFileSync(reopened.userFile, "utf8")), { maxThreads: 20 });
   assert.equal(reopened.applied, 1);
@@ -474,7 +497,7 @@ test("edits made before confirming Project are saved there rather than copied in
     global: { maxLevels: 5, maxThreads: 20 },
   });
   assert.equal(result.value(3, "maxLevels"), "8");
-  assert.equal(result.value(3, "scope"), "Current Project");
+  assert.equal(result.value(3, "scope"), "当前项目");
   assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")), { maxLevels: 8 });
   assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), {
     maxLevels: 5,
@@ -496,14 +519,14 @@ test("restore defaults deletes the chosen scope's file and resets the draft", as
     },
   });
   assert.equal(result.applied, 1);
-  assert.equal(result.value(2, "modelSelection"), "Pick First (scoped)");
-  assert.equal(result.value(2, "subagentMode"), "Opportunistic");
-  assert.equal(result.value(2, "toolFiltering"), "All except blocked");
+  assert.equal(result.value(2, "modelSelection"), "优先首个范围内模型");
+  assert.equal(result.value(2, "subagentMode"), "按需委派");
+  assert.equal(result.value(2, "toolFiltering"), "全部（排除禁用项）");
   assert.deepEqual(result.loaded.settings, DEFAULT_MANAGER_SETTINGS);
   assert.equal(existsSync(result.userFile), false, "file is deleted, not rewritten");
   assert.match(
     result.notifications.join("\n"),
-    new RegExp(`Deleted ${result.userFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+    new RegExp(`已删除 ${result.userFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
   );
 });
 
@@ -521,7 +544,7 @@ test("restore defaults picker shows the exact file each choice deletes and can b
   assert.equal(picker.selectedId, "cancel");
   assert.ok(picker.rows.find((row) => row.id === "user")!.help!.includes(result.userFile));
   assert.ok(picker.rows.find((row) => row.id === "project")!.help!.includes(result.projectFile));
-  assert.match(picker.rows[0]!.help!, /Deletes this file/);
+  assert.match(picker.rows[0]!.help!, /立即删除以下文件/);
   assert.equal(existsSync(result.userFile), true);
   assert.equal(existsSync(result.projectFile), true);
   assert.equal(result.applied, 0);
@@ -537,7 +560,7 @@ test("restore defaults Project deletes only the project file and falls back to G
   assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), { maxLevels: 7 });
   assert.equal(result.value(2, "maxLevels"), "7");
   assert.equal(result.value(2, "maxThreads"), String(DEFAULT_MANAGER_SETTINGS.maxThreads));
-  assert.equal(result.value(2, "scope"), "Global");
+  assert.equal(result.value(2, "scope"), "全局");
   assert.equal(result.applied, 1);
 });
 
@@ -548,7 +571,7 @@ test("restore defaults Global keeps the project file and tolerates a missing fil
   });
   assert.equal(existsSync(result.userFile), false);
   assert.equal(existsSync(result.projectFile), true);
-  assert.match(result.notifications.join("\n"), /nothing to delete/);
+  assert.match(result.notifications.join("\n"), /无需删除/);
   assert.equal(result.value(2, "maxThreads"), "9");
   assert.deepEqual(
     result.notificationTypes.filter((type) => type === "error"),
@@ -567,7 +590,7 @@ test("restore defaults omits Project when untrusted", async (t) => {
 
 test("trusted projects without a project file start Global; confirmed Project saves sparse overrides", async (t) => {
   const global = await run(t, ["maxLevels", "7", "save"], { trusted: true });
-  assert.equal(global.value(0, "scope"), "Global");
+  assert.equal(global.value(0, "scope"), "全局");
   assert.deepEqual(JSON.parse(readFileSync(global.userFile, "utf8")), { maxLevels: 7 });
   assert.equal(existsSync(global.projectFile), false);
 
@@ -595,13 +618,13 @@ test("Project to Global Cancel and Esc leave overrides and draft unchanged", asy
       global: { maxLevels: 5 },
       project: { maxLevels: 7 },
     });
-    assert.equal(result.value(0, "scope"), "Current Project");
+    assert.equal(result.value(0, "scope"), "当前项目");
     assert.equal(result.menus[2]!.selectedId, "cancel");
-    assert.match(result.menus[2]!.title, /Clear project settings/);
-    assert.match(result.menus[2]!.rows[0]!.help!, /Unsaved edits will be discarded/);
-    assert.equal(result.value(3, "scope"), "Current Project");
+    assert.match(result.menus[2]!.title, /清除项目设置/);
+    assert.match(result.menus[2]!.rows[0]!.help!, /未保存的编辑会丢弃/);
+    assert.equal(result.value(3, "scope"), "当前项目");
     assert.equal(result.value(3, "maxLevels"), "9");
-    assert.match(result.menus[3]!.title, /unsaved/);
+    assert.match(result.menus[3]!.title, /未保存/);
     assert.deepEqual(JSON.parse(readFileSync(result.projectFile, "utf8")), { maxLevels: 7 });
     assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), { maxLevels: 5 });
     assert.equal(result.loaded.settings.maxLevels, 7);
@@ -615,18 +638,18 @@ test("Project to Global Confirm clears project immediately, discards draft, relo
     global: { maxLevels: 5 },
     project: { maxLevels: 7, widgetMode: "minimal" },
   });
-  assert.equal(result.value(3, "scope"), "Global");
+  assert.equal(result.value(3, "scope"), "全局");
   assert.equal(result.value(3, "maxLevels"), "5");
-  assert.equal(result.value(3, "widgetMode"), "Full");
-  assert.doesNotMatch(result.menus[3]!.title, /unsaved/);
+  assert.equal(result.value(3, "widgetMode"), "详细");
+  assert.doesNotMatch(result.menus[3]!.title, /未保存/);
   assert.equal(existsSync(result.projectFile), false);
   assert.equal(existsSync(dirname(result.projectFile)), true, "only the settings file is deleted");
   assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), { maxLevels: 5 });
-  assert.equal(result.applied, 1, "reload happens even without Save and apply");
+  assert.equal(result.applied, 1, "reload happens even without 保存并应用");
   assert.equal(result.appliedSettings[0]!.maxLevels, 5);
   assert.equal(result.appliedSettings[0]!.widgetMode, "full");
   const reopened = await run(t, ["maxLevels", "6", "save"], { trusted: true, root: result.root });
-  assert.equal(reopened.value(0, "scope"), "Global");
+  assert.equal(reopened.value(0, "scope"), "全局");
   assert.equal(existsSync(reopened.projectFile), false);
   assert.deepEqual(JSON.parse(readFileSync(reopened.userFile, "utf8")), { maxLevels: 6 });
 });
@@ -641,9 +664,9 @@ test("save scope is project-local and ignores the legacy remembered preference",
     JSON.stringify({ saveScope: "user" }),
   );
   const reopened = await run(t, ["cancel"], { trusted: true, root: project.root });
-  assert.equal(reopened.value(0, "scope"), "Current Project");
+  assert.equal(reopened.value(0, "scope"), "当前项目");
   const otherProject = await run(t, ["cancel"], { trusted: true, agentDir: project.root });
-  assert.equal(otherProject.value(0, "scope"), "Global");
+  assert.equal(otherProject.value(0, "scope"), "全局");
   assert.equal(otherProject.value(0, "maxLevels"), "5");
   assert.equal(existsSync(otherProject.projectFile), false);
 });
@@ -653,9 +676,9 @@ test("untrusted projects ignore project values and cannot switch scope or alter 
     global: { maxLevels: 5 },
     project: { maxLevels: 7 },
   });
-  assert.equal(result.value(0, "scope"), "Global");
+  assert.equal(result.value(0, "scope"), "全局");
   assert.equal(result.value(0, "maxLevels"), "5");
-  assert.ok(result.notifications.some((message) => message.includes("trusted project")));
+  assert.ok(result.notifications.some((message) => message.includes("受信任的项目")));
   assert.equal(
     result.menus.some((menu) => menu.title.includes("project settings?")),
     false,
@@ -665,7 +688,7 @@ test("untrusted projects ignore project values and cannot switch scope or alter 
   assert.equal(result.loaded.settings.maxLevels, 6);
   const row = result.menus[0]!.rows.find((row) => row.id === "maxLevels")!;
   assert.equal(row.renderIndicators!(theme), "●  ");
-  assert.equal(row.label, "Maximum levels");
+  assert.equal(row.label, "最大委派层级");
 });
 
 test("Save rejects concurrent Global or Project changes instead of persisting stale draft overrides", async (t) => {
@@ -693,7 +716,7 @@ test("Save rejects concurrent Global or Project changes instead of persisting st
       );
       assert.equal(result.notificationTypes.at(-1), "error");
       assert.equal(result.value(2, "maxThreads"), "9", "failed save preserves unsaved draft");
-      assert.match(result.menus[2]!.title, /unsaved/);
+      assert.match(result.menus[2]!.title, /未保存/);
       assert.deepEqual(JSON.parse(readFileSync(result.userFile, "utf8")), {
         maxLevels: changedLayer === "global" ? 8 : 5,
       });
@@ -712,14 +735,14 @@ test("confirming Project rejects concurrent changes without creating or overwrit
       trusted: true,
       global: { maxLevels: 5 },
       onMenu: (menu, _index, files) => {
-        if (menu.title !== "Enable project settings?") return;
+        if (menu.title !== "启用项目设置？") return;
         const file = changedLayer === "global" ? files.userFile : files.projectFile;
         mkdirSync(dirname(file), { recursive: true });
         writeFileSync(file, JSON.stringify({ maxLevels: 8 }));
       },
     });
     assert.equal(result.applied, 0);
-    assert.equal(result.value(2, "scope"), "Global");
+    assert.equal(result.value(2, "scope"), "全局");
     assert.ok(
       result.notifications.some((message) =>
         /Settings changed on disk.*Reopen settings/.test(message),
@@ -741,7 +764,7 @@ test("confirming Global rejects concurrent changes without deleting the project 
       global: { maxLevels: 5 },
       project: { maxLevels: 7 },
       onMenu: (menu, _index, files) => {
-        if (!menu.title.startsWith("Clear project settings")) return;
+        if (!menu.title.startsWith("清除项目设置")) return;
         writeFileSync(
           changedLayer === "global" ? files.userFile : files.projectFile,
           JSON.stringify({ maxLevels: 8 }),
@@ -749,9 +772,9 @@ test("confirming Global rejects concurrent changes without deleting the project 
       },
     });
     assert.equal(result.applied, 0);
-    assert.equal(result.value(3, "scope"), "Current Project");
+    assert.equal(result.value(3, "scope"), "当前项目");
     assert.equal(result.value(3, "maxLevels"), "9");
-    assert.match(result.menus[3]!.title, /unsaved/);
+    assert.match(result.menus[3]!.title, /未保存/);
     assert.ok(
       result.notifications.some((message) =>
         /Settings changed on disk.*Reopen settings/.test(message),
@@ -791,10 +814,10 @@ test("invalid files warn on opening and reloading and contribute no values or do
   assert.equal(savedIndicators(result.menus[0]!, "maxLevels"), "   ");
   assert.equal(
     result.value(0, "scope"),
-    "Current Project",
+    "当前项目",
     "invalid project file can still be explicitly cleared",
   );
-  assert.equal(result.value(2, "scope"), "Global");
+  assert.equal(result.value(2, "scope"), "全局");
   assert.equal(existsSync(result.projectFile), false);
   assert.deepEqual(result.appliedSettings[0], DEFAULT_MANAGER_SETTINGS);
 });
@@ -809,9 +832,9 @@ test("destructive scope warning renders delete, discard and no-undo consequences
   });
   const confirmation = result.renders[1]!;
   const text = stripTerminalSequences(confirmation.join("\n"));
-  assert.match(text, /Delete project file now\./);
-  assert.match(text, /Discard edits\./);
-  assert.match(text, /No undo\./);
+  assert.match(text, /立即删除项目设置文件/);
+  assert.match(text, /丢弃编辑/);
+  assert.match(text, /无法撤销/);
   assert.equal(result.menus[1]!.selectedId, "cancel");
   assert.equal(result.applied, 0);
   assert.ok(result.renders.every((lines) => lines.every((line) => visibleWidth(line) <= 60)));
@@ -827,8 +850,8 @@ test("settings values are read from layers rather than stale runtime settings", 
   });
   assert.equal(result.value(0, "maxLevels"), "5");
   assert.equal(result.value(0, "maxThreads"), "20");
-  assert.equal(result.value(0, "widgetMode"), "Full");
-  assert.doesNotMatch(result.menus[0]!.title, /unsaved/);
+  assert.equal(result.value(0, "widgetMode"), "详细");
+  assert.doesNotMatch(result.menus[0]!.title, /未保存/);
   assert.equal(result.applied, 0);
 });
 
@@ -879,13 +902,13 @@ test("saved provenance distinguishes both layers, equal values, and projects rev
     );
     assert.doesNotMatch(
       result.menus[0]!.rows.find((row) => row.id === "maxLevels")!.help!,
-      /Dots|Saved:/,
+      /标记|已保存：/,
     );
     const text = stripTerminalSequences(result.renders[0]!.join("\n"));
-    assert.match(text, /Saved:/);
-    assert.match(text, /Global/);
-    assert.match(text.replace(/[│\n]/g, " ").replace(/\s+/g, " "), /Current Project/);
-    assert.match(text, /Both/);
+    assert.match(text, /已保存：/);
+    assert.match(text, /全局/);
+    assert.match(text.replace(/[│\n]/g, " ").replace(/\s+/g, " "), /当前项目/);
+    assert.match(text, /两者/);
     assert.ok(result.renders.every((lines) => lines.every((line) => visibleWidth(line) <= width)));
     assert.equal(
       result.menus[1]!.selectedId,
@@ -894,7 +917,7 @@ test("saved provenance distinguishes both layers, equal values, and projects rev
     );
     assert.ok(
       stripTerminalSequences(result.renders.at(-1)!.join("\n")).includes("● ●"),
-      "both saved-layer dots render when Maximum levels is selected, including narrow viewports",
+      "both saved-layer dots render when 最大委派层级 is selected, including narrow viewports",
     );
   }
 });
@@ -907,20 +930,20 @@ test("saved legend keeps themed dots in a fixed bottom row, outside muted hints"
     },
   } as Theme;
   const result = await run(t, ["maxLevels", "8", "cancel"], { uiTheme });
-  assert.ok(result.renders.some((frame) => frame.some((line) => line.includes("Saved:"))));
+  assert.ok(result.renders.some((frame) => frame.some((line) => line.includes("已保存："))));
   for (const lines of result.renders.filter((frame) =>
-    frame.some((line) => line.includes("Saved:")),
+    frame.some((line) => line.includes("已保存：")),
   )) {
-    const legendIndex = lines.findIndex((line) => line.includes("Saved:"));
+    const legendIndex = lines.findIndex((line) => line.includes("已保存："));
     assert.equal(
       legendIndex,
       lines.length - 4,
       "legend stays immediately above the footer separator",
     );
     const legend = lines[legendIndex]!;
-    assert.match(legend, /\x1b\[35m●\x1b\[0m Global/);
-    assert.match(legend, /\x1b\[33m●\x1b\[0m Current Project/);
-    assert.match(legend, /\x1b\[35m●\x1b\[0m \x1b\[33m●\x1b\[0m Both/);
+    assert.match(legend, /\x1b\[35m●\x1b\[0m 全局/);
+    assert.match(legend, /\x1b\[33m●\x1b\[0m 当前项目/);
+    assert.match(legend, /\x1b\[35m●\x1b\[0m \x1b\[33m●\x1b\[0m 两者/);
   }
 });
 
@@ -936,7 +959,7 @@ test("Footer aggregate provenance covers all three settings while the submenu ma
   );
   assert.equal(
     result.menus[0]!.rows.find((row) => row.id === "costDisplay")!.label,
-    "Footer display",
+    "底栏费用显示",
   );
   assert.equal(savedIndicators(result.menus[1]!, "location"), "<accent>●</accent>  ");
   assert.equal(savedIndicators(result.menus[1]!, "value"), "<accent>●</accent>  ");
@@ -954,7 +977,7 @@ test("Footer aggregate provenance covers all three settings while the submenu ma
   });
 });
 
-test("sparse Project saves inherit future global changes and Restore defaults removes the project file", async (t) => {
+test("sparse Project saves inherit future global changes and 恢复默认设置 removes the project file", async (t) => {
   const saved = await run(t, ["maxThreads", "9", "save"], {
     trusted: true,
     global: { maxLevels: 5, widgetMode: "minimal" },
@@ -964,7 +987,7 @@ test("sparse Project saves inherit future global changes and Restore defaults re
   writeFileSync(saved.userFile, JSON.stringify({ maxLevels: 6, widgetMode: "full" }));
   const reopened = await run(t, ["cancel"], { trusted: true, root: saved.root });
   assert.equal(reopened.value(0, "maxLevels"), "6");
-  assert.equal(reopened.value(0, "widgetMode"), "Full");
+  assert.equal(reopened.value(0, "widgetMode"), "详细");
   assert.equal(reopened.value(0, "maxThreads"), "9");
   const restored = await run(t, ["defaults", "project", "cancel"], {
     trusted: true,
@@ -999,23 +1022,23 @@ for (const width of [20, 40, 80]) {
 
 test("Tool Filtering saves every mode", async (t) => {
   for (const [mode, label] of [
-    ["allowed", "Allowed (except blocked)"],
-    ["all-except-blocked", "All except blocked"],
-    ["all", "All"],
+    ["allowed", "仅允许清单（排除禁用项）"],
+    ["all-except-blocked", "全部（排除禁用项）"],
+    ["all", "全部"],
   ]) {
     const result = await run(t, ["toolFiltering", mode, "save"]);
     const field = result.menus[0]!.rows.find((row) => row.id === "toolFiltering")!;
-    assert.equal(field.label, "Tool Filtering");
-    assert.equal(field.value, "All except blocked");
+    assert.equal(field.label, "工具开放策略");
+    assert.equal(field.value, "全部（排除禁用项）");
     const chooser = result.menus[1]!;
-    assert.equal(chooser.title, "Tool Filtering");
+    assert.equal(chooser.title, "工具开放策略");
     assert.deepEqual(
       chooser.rows.map((row) => row.id),
       ["allowed", "all-except-blocked", "all"],
     );
     assert.deepEqual(
       chooser.rows.map((row) => row.label),
-      ["Allowed (except blocked)", "All except blocked", "All"],
+      ["仅允许清单（排除禁用项）", "全部（排除禁用项）", "全部"],
     );
     assert.ok(chooser.rows.every((row) => row.value && row.help));
     assert.equal(result.value(2, "toolFiltering"), label);
@@ -1031,15 +1054,15 @@ test("Tool Filtering saves every mode", async (t) => {
 
 test("Tool Filtering selection and chooser cancellation remain draft-only", async (t) => {
   const canceled = await run(t, ["toolFiltering", "all", "cancel"]);
-  assert.equal(canceled.value(2, "toolFiltering"), "All");
-  assert.match(canceled.menus[2]!.title, /unsaved/);
+  assert.equal(canceled.value(2, "toolFiltering"), "全部");
+  assert.match(canceled.menus[2]!.title, /未保存/);
   assert.equal(canceled.applied, 0);
   assert.equal(existsSync(canceled.userFile), false);
   assert.deepEqual(canceled.loaded.settings, DEFAULT_MANAGER_SETTINGS);
 
   const escaped = await run(t, ["toolFiltering", undefined, "save"]);
-  assert.equal(escaped.value(2, "toolFiltering"), "All except blocked");
-  assert.doesNotMatch(escaped.menus[2]!.title, /unsaved/);
+  assert.equal(escaped.value(2, "toolFiltering"), "全部（排除禁用项）");
+  assert.doesNotMatch(escaped.menus[2]!.title, /未保存/);
   assert.equal(escaped.loaded.settings.toolFiltering, "all-except-blocked");
 });
 
@@ -1053,44 +1076,44 @@ test("Tool Filtering saves to a trusted project and restores defaults without sa
   assert.equal(existsSync(saved.userFile), false);
 
   const restored = await run(t, ["toolFiltering", "all", "defaults", "user", "cancel"]);
-  assert.equal(restored.value(2, "toolFiltering"), "All");
-  assert.equal(restored.value(4, "toolFiltering"), "All except blocked");
-  assert.doesNotMatch(restored.menus[4]!.title, /unsaved/);
+  assert.equal(restored.value(2, "toolFiltering"), "全部");
+  assert.equal(restored.value(4, "toolFiltering"), "全部（排除禁用项）");
+  assert.doesNotMatch(restored.menus[4]!.title, /未保存/);
   assert.equal(restored.applied, 1);
   assert.equal(existsSync(restored.userFile), false);
 });
 
 for (const width of [32, 80]) {
-  test(`Tool Filtering screen and chooser render bordered frames at width ${width}`, async (t) => {
+  test(`工具开放策略 screen and chooser render bordered frames at width ${width}`, async (t) => {
     const result = await run(t, ["toolFiltering", "all", "cancel"], { width });
     assert.ok(
       result.renders.every(
-        (lines) => lines[0]!.includes("Tool Filtering") || lines[0]!.includes("Agents settings"),
+        (lines) => lines[0]!.includes("工具开放策略") || lines[0]!.includes("子代理设置"),
       ),
     );
-    assert.ok(result.renders[1]!.join("\n").includes("All"));
-    assert.equal(result.value(2, "toolFiltering"), "All");
+    assert.ok(result.renders[1]!.join("\n").includes("全部"));
+    assert.equal(result.value(2, "toolFiltering"), "全部");
   });
 }
 
 test("Status Widget saves each mode", async (t) => {
   for (const [mode, label] of [
-    ["full", "Full"],
-    ["minimal", "Minimal"],
+    ["full", "详细"],
+    ["minimal", "精简"],
   ]) {
     const result = await run(t, ["widgetMode", mode, "save"]);
     const field = result.menus[0]!.rows.find((row) => row.id === "widgetMode")!;
-    assert.equal(field.label, "Status Widget");
-    assert.equal(field.value, "Full");
+    assert.equal(field.label, "状态组件");
+    assert.equal(field.value, "详细");
     const chooser = result.menus[1]!;
-    assert.equal(chooser.title, "Status Widget");
+    assert.equal(chooser.title, "状态组件");
     assert.deepEqual(
       chooser.rows.map((row) => row.id),
       ["full", "minimal"],
     );
     assert.deepEqual(
       chooser.rows.map((row) => row.label),
-      ["Full", "Minimal"],
+      ["详细", "精简"],
     );
     assert.ok(chooser.rows.every((row) => row.value && row.help));
     assert.equal(result.value(2, "widgetMode"), label);
@@ -1106,21 +1129,21 @@ test("Status Widget saves each mode", async (t) => {
 
 test("Status Widget cancellation leaves settings unchanged and defaults restore Full", async (t) => {
   const canceled = await run(t, ["widgetMode", "minimal", "cancel"]);
-  assert.equal(canceled.value(2, "widgetMode"), "Minimal");
-  assert.match(canceled.menus[2]!.title, /unsaved/);
+  assert.equal(canceled.value(2, "widgetMode"), "精简");
+  assert.match(canceled.menus[2]!.title, /未保存/);
   assert.equal(canceled.applied, 0);
   assert.equal(existsSync(canceled.userFile), false);
   assert.deepEqual(canceled.loaded.settings, DEFAULT_MANAGER_SETTINGS);
 
   const escaped = await run(t, ["widgetMode", undefined, "save"]);
-  assert.equal(escaped.value(2, "widgetMode"), "Full");
-  assert.doesNotMatch(escaped.menus[2]!.title, /unsaved/);
+  assert.equal(escaped.value(2, "widgetMode"), "详细");
+  assert.doesNotMatch(escaped.menus[2]!.title, /未保存/);
   assert.equal(escaped.loaded.settings.widgetMode, "full");
 
   const restored = await run(t, ["defaults", "user", "cancel"], {
     settings: { ...DEFAULT_MANAGER_SETTINGS, widgetMode: "minimal" },
   });
-  assert.equal(restored.value(2, "widgetMode"), "Full");
+  assert.equal(restored.value(2, "widgetMode"), "详细");
   assert.equal(restored.loaded.settings.widgetMode, "full");
 });
 
@@ -1134,16 +1157,16 @@ test("Status Widget saves to a trusted project", async (t) => {
 });
 
 for (const width of [32, 80]) {
-  test(`Status Widget screen and chooser render bordered frames at width ${width}`, async (t) => {
+  test(`状态组件 screen and chooser render bordered frames at width ${width}`, async (t) => {
     const result = await run(t, ["widgetMode", "minimal", "cancel"], { width });
     assert.ok(
       result.renders.every(
-        (lines) => lines[0]!.includes("Status Widget") || lines[0]!.includes("Agents settings"),
+        (lines) => lines[0]!.includes("状态组件") || lines[0]!.includes("子代理设置"),
       ),
     );
-    assert.ok(result.renders[1]!.join("\n").includes("Full"));
-    assert.ok(result.renders[1]!.join("\n").includes("Minimal"));
-    assert.equal(result.value(2, "widgetMode"), "Minimal");
+    assert.ok(result.renders[1]!.join("\n").includes("详细"));
+    assert.ok(result.renders[1]!.join("\n").includes("精简"));
+    assert.equal(result.value(2, "widgetMode"), "精简");
   });
 }
 
@@ -1158,7 +1181,7 @@ test("settings do not expose a Final Recap toggle", async (t) => {
 test("组件风格可保存，取消保留原值，恢复默认使用 jielumoon", async (t) => {
   const saved = await run(t, ["widgetStyle", "default", "save"]);
   assert.equal(saved.value(0, "widgetStyle"), "Jielumoon");
-  assert.equal(saved.value(2, "widgetStyle"), "Default");
+  assert.equal(saved.value(2, "widgetStyle"), "默认");
   assert.equal(saved.loaded.settings.widgetStyle, "default");
   const canceled = await run(t, ["widgetStyle", "default", "cancel"]);
   assert.equal(canceled.applied, 0);
@@ -1174,9 +1197,9 @@ test("Footer display opens a submenu and saves all three locations with integrat
     const result = await run(t, ["costDisplay", "location", mode, "back", "save"]);
     assert.equal(
       result.menus[0]!.rows.find((row) => row.id === "costDisplay")!.label,
-      "Footer display",
+      "底栏费用显示",
     );
-    assert.equal(result.menus[1]!.title, "Footer display");
+    assert.equal(result.menus[1]!.title, "底栏费用显示");
     assert.deepEqual(
       result.menus[1]!.rows.map((row) => row.id),
       ["location", "value", "icon", "back"],
@@ -1206,7 +1229,7 @@ test("Footer display saves both cost values independently of location", async (t
   }
 });
 
-test("Footer icon offers three previews from the draft Nerd Font setting", async (t) => {
+test("底栏费用图标 offers three previews from the draft Nerd Font setting", async (t) => {
   for (const nerd of [false, true]) {
     for (const icon of ["money", "coins", "wallet"] as const) {
       const result = await run(t, [
@@ -1217,8 +1240,8 @@ test("Footer icon offers three previews from the draft Nerd Font setting", async
         "back",
         "save",
       ]);
-      const picker = result.menus.find((menu) => menu.title.startsWith("Footer icon"))!;
-      assert.equal(picker.title, `Footer icon · ${nerd ? "Nerd Font" : "Emoji"}`);
+      const picker = result.menus.find((menu) => menu.title.startsWith("底栏费用图标"))!;
+      assert.equal(picker.title, `底栏费用图标 · ${nerd ? "Nerd Font" : "表情符号"}`);
       assert.deepEqual(
         picker.rows.map((row) => row.id),
         ["money", "coins", "wallet"],
@@ -1313,10 +1336,10 @@ test("[lab] Subagent extensions chooses files, saves, cancels and handles empty/
   assert.deepEqual(enabled.loaded.settings.subagentExtensions, [file]);
   assert.equal(
     enabled.menus[0]!.rows.find((row) => row.id === "subagentExtensions")!.value,
-    "None",
+    "无",
   );
-  assert.equal(enabled.menus[2]!.rows.find((row) => row.id === file)!.value, "On");
-  assert.equal(enabled.menus[2]!.rows.find((row) => row.id === second)!.value, "Off");
+  assert.equal(enabled.menus[2]!.rows.find((row) => row.id === file)!.value, "开启");
+  assert.equal(enabled.menus[2]!.rows.find((row) => row.id === second)!.value, "关闭");
   const cancelled = await run(t, ["subagentExtensions", second, undefined, "cancel"], { root });
   assert.deepEqual(cancelled.loaded.settings.subagentExtensions, [file]);
   assert.equal(cancelled.applied, 0);
@@ -1332,7 +1355,7 @@ test("[lab] Subagent extensions chooses files, saves, cancels and handles empty/
       subagentExtensions: [join(root, "extensions", "one.ts")],
     },
   });
-  assert.equal(migrated.menus[1]!.rows.find((row) => row.id === file)!.value, "On");
+  assert.equal(migrated.menus[1]!.rows.find((row) => row.id === file)!.value, "开启");
   assert.deepEqual(migrated.loaded.settings.subagentExtensions, [file]);
   const legacy = await run(t, ["subagentExtensions", file, undefined, "save"], {
     root,
@@ -1346,12 +1369,12 @@ test("[lab] Subagent extensions chooses files, saves, cancels and handles empty/
     root,
     settings: { ...DEFAULT_MANAGER_SETTINGS, subagentExtensions: [unavailable] },
   });
-  assert.equal(stale.menus[1]!.rows.find((row) => row.id === unavailable)!.value, "Unavailable");
+  assert.equal(stale.menus[1]!.rows.find((row) => row.id === unavailable)!.value, "不可用");
   assert.deepEqual(stale.loaded.settings.subagentExtensions, []);
   for (const width of [20, 40, 80]) {
     const empty = await run(t, ["subagentExtensions", undefined, "save"], { width });
     assert.deepEqual(empty.loaded.settings.subagentExtensions, []);
-    assert.match(empty.menus[1]!.rows[0]!.help!, /No extensions available/);
+    assert.match(empty.menus[1]!.rows[0]!.help!, /没有可用的/);
     assert.ok(empty.renders.every((lines) => lines.every((line) => visibleWidth(line) <= width)));
   }
 });
@@ -1424,7 +1447,7 @@ test("Nerd Fonts off filters loader previews, uses ASCII fallback, and saves non
     assert.equal(result.menus[1]!.selectedId, "ascii");
     for (const row of result.menus[1]!.rows) {
       assert.doesNotMatch(row.value!, /\p{Co}/u);
-      assert.doesNotMatch(row.help!, /Requires \[lab\] Nerd Font icons On/);
+      assert.doesNotMatch(row.help!, /需要开启「\[实验\] Nerd Font 图标」/);
     }
     assert.equal(result.loaded.settings.loaderStyle, loaderStyle);
     assert.equal(result.loaded.settings.nerdFontIcons, false);
@@ -1469,18 +1492,18 @@ test("[lab] Checklist integration row is always visible with requirements, muted
     const result = await run(t, ["cancel"], { checklistStatus: status });
     const row = result.menus[0]!.rows.find((row) => row.id === "checklistIntegration")!;
     assert.ok(row, "row is always present");
-    assert.equal(row.label, "[lab] Checklist integration");
+    assert.equal(row.label, "[实验] 任务清单集成");
     assert.match(row.help!, /pi-checklist ≥3\.0\.0/);
     assert.match(row.help!, /\/checklist settings meta/);
     assert.match(row.help!, /meta\.agent/);
-    assert.match(row.help!, /Off by default/);
+    assert.match(row.help!, /默认关闭/);
     if (status === ELIGIBLE) {
-      assert.equal(row.value, "Off");
+      assert.equal(row.value, "关闭");
       assert.equal(row.valueColor, undefined);
     } else {
-      assert.equal(row.value, "Off · unavailable");
+      assert.equal(row.value, "已关闭 · 不可用");
       assert.equal(row.valueColor, "muted");
-      assert.match(row.help!, /Cannot be turned On/);
+      assert.match(row.help!, /满足条件后才能开启/);
     }
   }
   const reason = await run(t, ["cancel"], {
@@ -1496,15 +1519,15 @@ test("[lab] Checklist integration cannot be turned on while ineligible, nothing 
   const result = await run(t, ["checklistIntegration", "save"], {
     checklistStatus: UNAVAILABLE("meta is off"),
   });
-  assert.equal(result.value(1, "checklistIntegration"), "Off · unavailable");
-  assert.ok(result.notifications.some((message) => /cannot be enabled: meta is off/.test(message)));
+  assert.equal(result.value(1, "checklistIntegration"), "已关闭 · 不可用");
+  assert.ok(result.notifications.some((message) => /无法启用任务清单集成： meta is off/.test(message)));
   assert.ok(result.notificationTypes.includes("warning"));
   assert.equal(result.loaded.settings.checklistIntegration, false);
 });
 
 test("[lab] Checklist integration toggles and saves only while eligible", async (t) => {
   const on = await run(t, ["checklistIntegration", "save"], { checklistStatus: ELIGIBLE });
-  assert.equal(on.value(1, "checklistIntegration"), "On");
+  assert.equal(on.value(1, "checklistIntegration"), "开启");
   assert.equal(on.loaded.settings.checklistIntegration, true);
   assert.equal(on.applied, 1);
   const off = await run(t, ["checklistIntegration", "save"], {
@@ -1521,8 +1544,8 @@ test("[lab] Saved-On checklist integration shows inactive when unavailable and c
   const settings = { ...DEFAULT_MANAGER_SETTINGS, checklistIntegration: true };
   const shown = await run(t, ["cancel"], { settings, checklistStatus: UNAVAILABLE() });
   const row = shown.menus[0]!.rows.find((row) => row.id === "checklistIntegration")!;
-  assert.equal(row.value, "On · inactive (unavailable)");
-  assert.match(row.help!, /Saved On but inactive/);
+  assert.equal(row.value, "已开启 · 未生效（不可用）");
+  assert.match(row.help!, /已保存为开启，但满足条件前不会生效/);
   const off = await run(t, ["checklistIntegration", "save"], {
     settings,
     checklistStatus: UNAVAILABLE(),
@@ -1548,7 +1571,7 @@ test("[lab] Checklist integration eligibility is rechecked at toggle and at save
     },
   });
   assert.ok(
-    toggled.notifications.some((message) => /cannot be enabled: meta was disabled/.test(message)),
+    toggled.notifications.some((message) => /无法启用任务清单集成： meta was disabled/.test(message)),
   );
   assert.equal(toggled.loaded.settings.checklistIntegration, false);
   assert.equal(toggled.applied, 0);
@@ -1556,7 +1579,7 @@ test("[lab] Checklist integration eligibility is rechecked at toggle and at save
   const drift = await run(t, ["checklistIntegration", "save"], {
     checklistStatus: status,
     onMenu: (menu, _index) => {
-      if (menu.rows.find((row) => row.id === "checklistIntegration")?.value === "On")
+      if (menu.rows.find((row) => row.id === "checklistIntegration")?.value === "开启")
         eligible = false;
     },
   });
@@ -1564,7 +1587,7 @@ test("[lab] Checklist integration eligibility is rechecked at toggle and at save
   assert.equal(drift.applied, 0);
   assert.ok(drift.notificationTypes.includes("error"));
   assert.ok(
-    drift.notifications.some((message) => /cannot be enabled: meta was disabled/.test(message)),
+    drift.notifications.some((message) => /无法启用任务清单集成： meta was disabled/.test(message)),
   );
 });
 
@@ -1574,7 +1597,7 @@ test("[lab] Checklist integration status errors fail closed and defaults restore
       throw new Error("boom");
     },
   });
-  assert.equal(throwing.value(1, "checklistIntegration"), "Off · unavailable");
+  assert.equal(throwing.value(1, "checklistIntegration"), "已关闭 · 不可用");
   const defaults = await run(t, ["defaults", "user", "cancel"], {
     settings: { ...DEFAULT_MANAGER_SETTINGS, checklistIntegration: true },
     checklistStatus: ELIGIBLE,
@@ -1585,12 +1608,12 @@ test("[lab] Checklist integration status errors fail closed and defaults restore
 test("[lab] Fork history toggles independently and persists", async (t) => {
   const enabled = await run(t, ["forkHistorySummaries", "save"]);
   const field = enabled.menus[0]!.rows.find((row) => row.id === "forkHistorySummaries")!;
-  assert.equal(field.label, "[lab] Fork history summaries");
-  assert.equal(field.value, "Off");
-  assert.match(field.help!, /same housekeeping lines as subagent live labels/);
-  assert.match(field.help!, /even if live-label display is off/);
-  assert.match(field.help!, /background housekeeping calls for the main agent/);
-  assert.equal(enabled.value(1, "forkHistorySummaries"), "On");
+  assert.equal(field.label, "[实验] 派发历史摘要");
+  assert.equal(field.value, "关闭");
+  assert.match(field.help!, /复用状态摘要所用的整理结果/);
+  assert.match(field.help!, /即使关闭实时摘要显示也会采样/);
+  assert.match(field.help!, /会为主线程增加后台整理请求/);
+  assert.equal(enabled.value(1, "forkHistorySummaries"), "开启");
   assert.equal(enabled.loaded.settings.forkHistorySummaries, true);
   assert.equal(enabled.loaded.settings.housekeepingEnabled, false);
   assert.equal(JSON.parse(readFileSync(enabled.userFile, "utf8")).forkHistorySummaries, true);

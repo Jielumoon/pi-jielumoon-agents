@@ -163,7 +163,7 @@ export class DialogEditor {
       height,
       this.title,
       rows.slice(start, start + budget).map((line) => ` ${line}`),
-      "Enter newline · Ctrl+S apply · Esc cancel",
+      "Enter 换行 · Ctrl+S 应用 · Esc 取消",
     );
   }
 }
@@ -190,7 +190,7 @@ export class DialogMenu {
     readonly rows: DialogRow[],
     private done: (id: string | undefined) => void,
     selectedId?: string,
-    readonly footer = "↑↓ navigate · Enter select · Esc close",
+    readonly footer = "↑↓ 移动 · Enter 选择 · Esc 关闭",
     private saveId?: string,
     private renderLegend?: (theme: Theme) => string,
     private spaceSelect = false,
@@ -250,7 +250,7 @@ export class DialogMenu {
     const body = [
       this.theme.fg(
         "dim",
-        ` ${this.rows.length ? this.selected + 1 : 0}/${this.rows.length} · Field / ${hasIndicators ? "Saved / " : ""}Value`,
+        ` ${this.rows.length ? this.selected + 1 : 0}/${this.rows.length} · 选项 / ${hasIndicators ? "已保存 / " : ""}值`,
       ),
       ...this.rows.slice(start, start + this.viewport).flatMap((row, i) => {
         const selected = start + i === this.selected;
@@ -375,7 +375,7 @@ export async function dialogInput(
               .flatMap((line) => wrapTextWithAnsi(dialogText(line), Math.max(1, width - 5)))
               .map((line) => theme.fg("muted", ` ${line}`)),
           ],
-          "Enter apply · Esc cancel",
+          "Enter 应用 · Esc 取消",
         ),
     };
   }, DIALOG_OPTIONS);

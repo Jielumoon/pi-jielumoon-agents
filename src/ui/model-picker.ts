@@ -26,9 +26,9 @@ const MODEL_EDITOR_LAYOUT = {
   maxPrimaryColumnWidth: 52,
 } as const;
 
-const PICKER_TITLE = "Preferred models";
-const SELECTED_GROUP = "Selected models · ordered fallback";
-const ACTIONS_GROUP = "Actions";
+const PICKER_TITLE = "首选模型";
+const SELECTED_GROUP = "已选模型 · 按顺序回退";
+const ACTIONS_GROUP = "操作";
 
 export const MODEL_EDITOR_CANCEL = Symbol("model-editor-cancel");
 
@@ -77,8 +77,8 @@ function sortModels(models: readonly AvailableModel[]): AvailableModel[] {
 
 function describeModel(model: AvailableModel, scopedIdentities: ReadonlySet<string>): string {
   const annotation = scopedIdentities.has(modelIdentity(model))
-    ? "scoped in this session"
-    : "portable preference · not scoped in this session";
+    ? "在当前会话范围内"
+    : "可跨会话使用的偏好 · 不在当前会话范围内";
   const name = sanitizeModelText(model.name);
   return [name, annotation].filter(Boolean).join(" · ");
 }
@@ -99,7 +99,7 @@ export class OrderedModelEditorComponent extends Container {
   private readonly titleText = new Text();
   private readonly subtitleText = new Text();
   private readonly footerText = new Text();
-  private readonly searchInput = new Input({ placeholder: "Search models" });
+  private readonly searchInput = new Input({ placeholder: "搜索模型" });
   private draft: string[];
   private pickerQuery = "";
   private searching = false;
@@ -134,8 +134,8 @@ export class OrderedModelEditorComponent extends Container {
         "muted",
         this.withScopeWarning(
           this.suggestedScores.size
-            ? "Selected first; suggested matches scoped first, then other models; the rest A–Z. / to search."
-            : "Selected first. / to search by provider/id or model name; other models A–Z.",
+            ? "已选模型优先；建议匹配项先列出会话范围内模型，再列其他模型；其余按 A–Z 排序。按 / 搜索。"
+            : "已选模型优先。按 / 搜索提供商、模型 ID 或名称；其他模型按 A–Z 排序。",
         ),
       ),
     );
@@ -198,7 +198,7 @@ export class OrderedModelEditorComponent extends Container {
     );
     for (const item of this.currentItems) {
       if (item.group !== previousGroup) {
-        if (item.group === ACTIONS_GROUP && !hasResults) displayRows.push("No matching models");
+        if (item.group === ACTIONS_GROUP && !hasResults) displayRows.push("没有匹配的模型");
         displayRows.push(item.group);
       }
       previousGroup = item.group;
@@ -286,8 +286,8 @@ export class OrderedModelEditorComponent extends Container {
       this.theme.fg(
         "dim",
         this.searching
-          ? "↑↓ select · Enter toggle · Tab browse · Ctrl+S done · Esc cancel"
-          : "↑↓ · Enter toggle · w/s | Ctrlꜛꜜ reorder · / search · Ctrl+S done · Esc cancel",
+          ? "↑↓ 选择 · Enter 切换 · Tab 浏览 · Ctrl+S 完成 · Esc 取消"
+          : "↑↓ 选择 · Enter 切换 · w/s | Ctrlꜛꜜ 调序 · / 搜索 · Ctrl+S 完成 · Esc 取消",
       ),
     );
   }
@@ -306,20 +306,20 @@ export class OrderedModelEditorComponent extends Container {
       ...this.getPickerItems(),
       {
         value: "action:done",
-        label: "Done",
-        description: "Commit this ordered model preference list",
+        label: "完成",
+        description: "应用此首选模型顺序",
         group: ACTIONS_GROUP,
       },
       {
         value: "action:clear",
-        label: "Use inherited default",
-        description: "Clear explicit preferences and inherit the default model",
+        label: "继承默认值",
+        description: "清除指定偏好，继承默认模型",
         group: ACTIONS_GROUP,
       },
       {
         value: "action:cancel",
-        label: "Cancel",
-        description: "Discard unsaved model preference changes",
+        label: "取消",
+        description: "丢弃未保存的模型偏好修改",
         group: ACTIONS_GROUP,
       },
     ];
@@ -414,24 +414,24 @@ export class OrderedModelEditorComponent extends Container {
         group,
       }));
     return [
-      ...items(scoped, "Suggested matches · scoped models"),
-      ...items(other, "Suggested matches · other models"),
+      ...items(scoped, "建议匹配项 · 会话范围内模型"),
+      ...items(other, "建议匹配项 · 其他模型"),
       ...items(
         remaining,
-        scoped.length || other.length ? "All other models · A–Z" : "All models · A–Z",
+        scoped.length || other.length ? "其余模型 · A–Z" : "所有模型 · A–Z",
       ),
     ];
   }
 
   private describeDraftIdentity(identity: string): string {
     const model = this.modelsByIdentity.get(identity);
-    if (!model) return "unavailable in current model registry";
+    if (!model) return "当前模型注册表中不可用";
     return describeModel(model, this.scopedIdentities);
   }
 
   private withScopeWarning(text: string): string {
     if (this.scopedIdentities.size === 0) {
-      return `No scope restriction: Pick First (scoped) uses all available models. ${text}`;
+      return `未限制会话范围：「优先首个可用模型」会使用所有可用模型。${text}`;
     }
     return text;
   }
@@ -445,7 +445,7 @@ export async function editModelPreferences(
   if (ctx.mode !== "tui") {
     if (ctx.hasUI) {
       ctx.ui.notify(
-        "Ordered model preferences require interactive TUI mode; draft unchanged.",
+        "模型偏好排序需要交互式终端界面；草稿未改动。",
         "warning",
       );
     }
@@ -482,14 +482,14 @@ interface HousekeepingRow {
   group: string;
 }
 
-const HOUSEKEEPING_TITLE = "[lab] Housekeeping model";
-const CLEAR_GROUP = "Selection";
-const SCOPED_GROUP = "Scoped models";
-const OTHER_GROUP = "Other available models";
+const HOUSEKEEPING_TITLE = "[实验] 辅助整理模型";
+const CLEAR_GROUP = "选择";
+const SCOPED_GROUP = "当前范围内的模型";
+const OTHER_GROUP = "其他可用模型";
 
 /**
  * Single-select picker over available models, scoped models listed first.
- * Typing searches; Enter selects; Esc cancels. "No model" clears the selection.
+ * Typing searches; Enter selects; Esc cancels. "不选模型" clears the selection.
  */
 export class HousekeepingModelPickerComponent extends Container {
   private readonly tui: { requestRender(force?: boolean): void; terminal?: { rows: number } };
@@ -500,7 +500,7 @@ export class HousekeepingModelPickerComponent extends Container {
   private readonly current: string;
   private readonly onDone: (identity: string) => void;
   private readonly onCancel: () => void;
-  private readonly searchInput = new Input({ placeholder: "Search models" });
+  private readonly searchInput = new Input({ placeholder: "搜索模型" });
   private rows: HousekeepingRow[] = [];
   private selected = 0;
   private _focused = false;
@@ -554,8 +554,8 @@ export class HousekeepingModelPickerComponent extends Container {
     const height = dialogHeight(this.tui);
     const inner = Math.max(1, width - 4);
     const hint = this.scopedIdentities.size
-      ? "Scoped models first, then every other available model. Type to search."
-      : "No scoped models in this session; all available models are listed. Type to search.";
+      ? "优先列出当前范围内的模型，再列出其他可用模型；输入可搜索。"
+      : "当前会话未限制模型范围，已列出全部可用模型；输入可搜索。";
     const header = [
       truncateToWidth(this.theme.fg("muted", hint), inner, ""),
       ...this.searchInput.render(inner),
@@ -585,7 +585,7 @@ export class HousekeepingModelPickerComponent extends Container {
       height,
       this.theme.fg("accent", HOUSEKEEPING_TITLE),
       [...header, ...lines].map((line) => ` ${line}`),
-      this.theme.fg("dim", "↑↓ select · Enter choose · Esc cancel"),
+      this.theme.fg("dim", "↑↓ 移动 · Enter 选择 · Esc 取消"),
     );
   }
 
@@ -623,7 +623,7 @@ export class HousekeepingModelPickerComponent extends Container {
         .sort((a, b) => scores.get(modelIdentity(b))! - scores.get(modelIdentity(a))!);
     }
     const describe = (model: AvailableModel) =>
-      [sanitizeModelText(model.name), modelIdentity(model) === this.current ? "current" : ""]
+      [sanitizeModelText(model.name), modelIdentity(model) === this.current ? "当前选择" : ""]
         .filter(Boolean)
         .join(" · ");
     const row = (model: AvailableModel, group: string): HousekeepingRow => ({
@@ -636,8 +636,8 @@ export class HousekeepingModelPickerComponent extends Container {
     const rows: HousekeepingRow[] = [
       {
         value: "",
-        label: "No model",
-        description: "Leave housekeeping without a model (summaries stay inactive)",
+        label: "不选模型",
+        description: "不设置辅助整理模型（摘要功能保持停用）",
         group: CLEAR_GROUP,
       },
       ...(this.current && !known
@@ -645,7 +645,7 @@ export class HousekeepingModelPickerComponent extends Container {
             {
               value: this.current,
               label: renderModelIdentity(this.current),
-              description: "current · unavailable in current model registry",
+              description: "当前选择 · 模型注册表中不可用",
               group: CLEAR_GROUP,
             },
           ]
@@ -677,7 +677,7 @@ export async function pickHousekeepingModel(
 ): Promise<string | typeof HOUSEKEEPING_PICKER_CANCEL> {
   if (ctx.mode !== "tui") {
     if (ctx.hasUI)
-      ctx.ui.notify("The housekeeping model picker requires interactive TUI mode.", "warning");
+      ctx.ui.notify("辅助整理模型选择器需要交互式 TUI 模式。", "warning");
     return HOUSEKEEPING_PICKER_CANCEL;
   }
   const availableModels = ctx.modelRegistry.getAvailable().map((model) => ({
