@@ -6,6 +6,9 @@ coverage/
 
 # Local investigation and implementation plans
 /.agents/plans/
+/plan/
+/PLAN.md
+/docs/work.md
 
 # 本地 pi 会话、任务日志和设置
 /.pi/
